@@ -67,12 +67,11 @@ func TestActiveModuleRootsFallsBackToSingleModule(t *testing.T) {
 	if len(got) != 1 {
 		t.Fatalf("ActiveModuleRoots = %q, want the single module", got)
 	}
-	want, err := filepath.EvalSymlinks(mod)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got[0] != want {
-		t.Fatalf("ActiveModuleRoots = %q, want %q", got, want)
+	// Compare canonically: ActiveModuleRoots keeps the caller's spelling,
+	// and a symlinked TMPDIR or a Windows 8.3 short TEMP path spells the
+	// same directory differently from its resolved form.
+	if !config.SameDir(got[0], mod) {
+		t.Fatalf("ActiveModuleRoots = %q, want %q", got, mod)
 	}
 	if roots := config.ActiveModuleRoots(t.TempDir()); roots != nil {
 		t.Fatalf("ActiveModuleRoots outside any module = %q, want nil", roots)
