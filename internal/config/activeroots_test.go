@@ -64,7 +64,10 @@ func TestActiveModuleRootsFallsBackToSingleModule(t *testing.T) {
 	writeConfigFile(t, mod, "go.mod", "module example.com/solo\n")
 	writeConfigFile(t, mod, "pkg/keep", "")
 	got := config.ActiveModuleRoots(filepath.Join(mod, "pkg"))
-	if len(got) != 1 || got[0] != mod {
+	// Compare canonically: ActiveModuleRoots keeps the caller's spelling,
+	// and a symlinked TMPDIR or a Windows 8.3 short TEMP path spells the
+	// same directory differently from its resolved form.
+	if len(got) != 1 || !config.SameDir(got[0], mod) {
 		t.Fatalf("ActiveModuleRoots = %q, want [%q]", got, mod)
 	}
 	if roots := config.ActiveModuleRoots(t.TempDir()); roots != nil {
