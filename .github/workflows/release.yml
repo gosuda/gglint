@@ -3,6 +3,13 @@ name: release
 on:
   push:
     tags: ["v[0-9]+.[0-9]+.[0-9]+"]
+  # Run on main with a version to tag that commit and release it.
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Release version without the v prefix, for example 0.2.0
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -21,20 +28,49 @@ env:
   CGO_ENABLED: "0"
 
 jobs:
+  tag:
+    runs-on: depot-ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+    steps:
+      - id: tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          die() { printf '%s\n' "release: $*" >&2; exit 1; }
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
+            [ "$GITHUB_REF" = refs/heads/main ] || die "dispatch the release from main"
+            tag="v$VERSION"
+          else
+            tag="$GITHUB_REF_NAME"
+          fi
+          [[ "$tag" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || die "$tag is not v<major>.<minor>.<patch>"
+          main="$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)"
+          gh api "repos/$GITHUB_REPOSITORY/compare/$GITHUB_SHA...$main" --jq '.status' | grep -qxE 'identical|ahead' \
+            || die "$GITHUB_SHA is not on main"
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] \
+            && ! gh api "repos/$GITHUB_REPOSITORY/git/refs" -f "ref=refs/tags/$tag" -f "sha=$GITHUB_SHA" >/dev/null; then
+            target="$(gh api "repos/$GITHUB_REPOSITORY/commits/$tag" --jq .sha)"
+            [ "$target" = "$GITHUB_SHA" ] || die "$tag exists at $target, not $GITHUB_SHA"
+          fi
+          printf 'tag=%s\n' "$tag" >> "$GITHUB_OUTPUT"
+
   build:
+    needs: tag
     runs-on: depot-ubuntu-24.04
     timeout-minutes: 20
+    env:
+      RELEASE_TAG: ${{ needs.tag.outputs.tag }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.ref }}
+          ref: refs/tags/${{ needs.tag.outputs.tag }}
           persist-credentials: false
-
-      - name: Require the tag on main
-        run: |
-          git fetch --no-tags --filter=blob:none origin main
-          git merge-base --is-ancestor "$GITHUB_SHA" FETCH_HEAD \
-            || { printf '%s\n' "release: $GITHUB_REF_NAME is not on main" >&2; exit 1; }
 
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
@@ -52,7 +88,7 @@ jobs:
           for target in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64 windows/arm64; do
             goos="${target%/*}"
             goarch="${target#*/}"
-            name="gglint-$GITHUB_REF_NAME-$goos-$goarch"
+            name="gglint-$RELEASE_TAG-$goos-$goarch"
             exe=gglint
             [ "$goos" = windows ] && exe=gglint.exe
             stage="$RUNNER_TEMP/$name"
@@ -72,10 +108,10 @@ jobs:
 
       - name: Check the stamped version
         run: |
-          reported="$("$RUNNER_TEMP/gglint-$GITHUB_REF_NAME-linux-amd64/gglint" version)"
+          reported="$("$RUNNER_TEMP/gglint-$RELEASE_TAG-linux-amd64/gglint" version)"
           case "$reported" in
-            "gglint $GITHUB_REF_NAME "*) printf '%s\n' "$reported" ;;
-            *) printf '%s\n' "release: binary reports '$reported', want $GITHUB_REF_NAME" >&2; exit 1 ;;
+            "gglint $RELEASE_TAG "*) printf '%s\n' "$reported" ;;
+            *) printf '%s\n' "release: binary reports '$reported', want $RELEASE_TAG" >&2; exit 1 ;;
           esac
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -87,9 +123,11 @@ jobs:
           retention-days: 14
 
   smoke:
-    needs: build
+    needs: [tag, build]
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 5
+    env:
+      RELEASE_TAG: ${{ needs.tag.outputs.tag }}
     strategy:
       fail-fast: false
       matrix:
@@ -109,7 +147,7 @@ jobs:
       - name: Run the archived binary
         run: |
           set -euo pipefail
-          name="gglint-$GITHUB_REF_NAME-${{ matrix.target }}"
+          name="gglint-$RELEASE_TAG-${{ matrix.target }}"
           cd dist
           if [ "${{ matrix.archive }}" = zip ]; then
             unzip -q "$name.zip"
@@ -120,18 +158,20 @@ jobs:
           fi
           reported="$("./$bin" version | tr -d '\r')"
           case "$reported" in
-            "gglint $GITHUB_REF_NAME "*) printf '%s\n' "$reported" ;;
-            *) printf '%s\n' "smoke: $bin reports '$reported', want $GITHUB_REF_NAME" >&2; exit 1 ;;
+            "gglint $RELEASE_TAG "*) printf '%s\n' "$reported" ;;
+            *) printf '%s\n' "smoke: $bin reports '$reported', want $RELEASE_TAG" >&2; exit 1 ;;
           esac
 
   publish:
-    needs: [build, smoke]
+    needs: [tag, build, smoke]
     runs-on: depot-ubuntu-24.04
     timeout-minutes: 10
     permissions:
       contents: write
       id-token: write
       attestations: write
+    env:
+      RELEASE_TAG: ${{ needs.tag.outputs.tag }}
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -152,9 +192,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          if gh release view "$GITHUB_REF_NAME" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            printf '%s\n' "publish: release $GITHUB_REF_NAME already exists; refusing to modify it" >&2
+          if gh release view "$RELEASE_TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            printf '%s\n' "publish: release $RELEASE_TAG already exists; refusing to modify it" >&2
             exit 1
           fi
-          gh release create "$GITHUB_REF_NAME" -R "$GITHUB_REPOSITORY" --verify-tag \
-            --title "$GITHUB_REF_NAME" --generate-notes dist/*
+          gh release create "$RELEASE_TAG" -R "$GITHUB_REPOSITORY" --verify-tag \
+            --title "$RELEASE_TAG" --generate-notes dist/*
