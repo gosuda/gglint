@@ -24,7 +24,6 @@ defaults:
 
 env:
   GOFLAGS: -mod=readonly
-  GOTOOLCHAIN: local
   CGO_ENABLED: "0"
 
 jobs:
