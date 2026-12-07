@@ -21,7 +21,9 @@ Real output from `main.go` containing `fmt.Printf("%d\n", "not a number")`. The 
 
 gglint needs Go 1.27 or later, as `go.mod` declares. It supports every platform `go vet` supports; CI runs on Linux and Windows.
 
-`go install github.com/gosuda/gglint/cmd/gglint@latest` is the only supported installation method. The binary lands in `$(go env GOPATH)/bin` (or `$GOBIN` when set), so make sure that directory is on your `PATH`.
+Install with `go install github.com/gosuda/gglint/cmd/gglint@latest`. The binary lands in `$(go env GOPATH)/bin` (or `$GOBIN` when set), so make sure that directory is on your `PATH`. Prebuilt archives for Linux, macOS, and Windows on amd64 and arm64 are on [GitHub Releases](https://github.com/gosuda/gglint/releases), each with a `.sha256` file and a build provenance attestation (`gh attestation verify <archive> --repo gosuda/gglint`). They still need a Go toolchain on `PATH`, because gglint loads packages through `go`.
+
+To release, run `gh workflow run release.yml --ref main -f version=<major.minor.patch>`. The run tags main, builds and smoke-tests the six archives, and publishes the release.
 
 ## Quick start
 
