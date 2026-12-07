@@ -2,6 +2,8 @@ module github.com/gosuda/gglint
 
 go 1.27.0
 
+toolchain go1.27.4
+
 require (
 	4d63.com/gocheckcompilerdirectives v1.4.0
 	codeberg.org/polyfloyd/go-errorlint v1.9.1
