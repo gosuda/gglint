@@ -15,7 +15,6 @@ concurrency:
 
 env:
   GOFLAGS: -mod=readonly
-  GOTOOLCHAIN: local
   # Tests spawn Go commands as well as analyzer goroutines.
   GOMAXPROCS: "2"
 
