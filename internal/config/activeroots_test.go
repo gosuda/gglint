@@ -64,15 +64,8 @@ func TestActiveModuleRootsFallsBackToSingleModule(t *testing.T) {
 	writeConfigFile(t, mod, "go.mod", "module example.com/solo\n")
 	writeConfigFile(t, mod, "pkg/keep", "")
 	got := config.ActiveModuleRoots(filepath.Join(mod, "pkg"))
-	if len(got) != 1 {
-		t.Fatalf("ActiveModuleRoots = %q, want the single module", got)
-	}
-	want, err := filepath.EvalSymlinks(mod)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got[0] != want {
-		t.Fatalf("ActiveModuleRoots = %q, want %q", got, want)
+	if len(got) != 1 || got[0] != mod {
+		t.Fatalf("ActiveModuleRoots = %q, want [%q]", got, mod)
 	}
 	if roots := config.ActiveModuleRoots(t.TempDir()); roots != nil {
 		t.Fatalf("ActiveModuleRoots outside any module = %q, want nil", roots)
