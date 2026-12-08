@@ -23,6 +23,8 @@ gglint needs Go 1.27 or later, as `go.mod` declares. It supports every platform 
 
 Install with `go install github.com/gosuda/gglint/cmd/gglint@latest`. The binary lands in `$(go env GOPATH)/bin` (or `$GOBIN` when set), so make sure that directory is on your `PATH`. Prebuilt archives for Linux, macOS, and Windows on amd64 and arm64 are on [GitHub Releases](https://github.com/gosuda/gglint/releases), each with a `.sha256` file and a build provenance attestation (`gh attestation verify <archive> --repo gosuda/gglint`). They still need a Go toolchain on `PATH`, because gglint loads packages through `go`.
 
+[`skills/gglint/SKILL.md`](skills/gglint/SKILL.md) teaches a coding agent to run gglint, read its exit codes and findings, and repair findings without weakening the gate. Install it with `gh skill install gosuda/gglint gglint`, or copy the directory into your agent's skills folder. That command installs from the latest release tag, so it finds the skill only in releases after 0.1.2; until then, pass `--pin <commit>` with a `main` commit that contains the file. The skill expects the `gglint` binary and a Go toolchain on `PATH`.
+
 To release, run `gh workflow run release.yml --ref main -f version=<major.minor.patch>`. The run tags main, builds and smoke-tests the six archives, and publishes the release.
 
 ## Quick start
