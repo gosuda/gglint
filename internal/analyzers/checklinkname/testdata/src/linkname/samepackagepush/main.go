@@ -1,4 +1,3 @@
-// want package:"package main" package:"package main"
 package main
 
 import (
