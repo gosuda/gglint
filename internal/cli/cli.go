@@ -22,20 +22,22 @@ const (
 
 func Main(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
-		return fail(stderr, exitUsage, errors.New("usage: gglint run|rules|version [flags]"))
+		return fail(stderr, exitUsage, errors.New("usage: gglint run|rules|update|version [flags]"))
 	}
 	switch args[0] {
 	case "run":
 		return runCommand(ctx, args[1:], stdout, stderr)
 	case "rules":
 		return rulesCommand(args[1:], stdout, stderr)
+	case "update":
+		return updateCommand(ctx, args[1:], stdout, stderr)
 	case "version":
 		return versionCommand(stdout, stderr)
 	default:
 		if isVettoolInvocation(args) {
 			return vettool.Main(args)
 		}
-		return fail(stderr, exitUsage, fmt.Errorf("unknown command %q (want run, rules, or version)", args[0]))
+		return fail(stderr, exitUsage, fmt.Errorf("unknown command %q (want run, rules, update, or version)", args[0]))
 	}
 }
 
@@ -58,12 +60,15 @@ func fail(stderr io.Writer, code int, err error) int {
 	return code
 }
 
-func versionCommand(stdout, stderr io.Writer) int {
-	version := "(devel)"
+func moduleVersion() string {
 	if info, ok := debug.ReadBuildInfo(); ok && info.Main.Version != "" {
-		version = info.Main.Version
+		return info.Main.Version
 	}
-	if _, err := fmt.Fprintf(stdout, "gglint %s %s\n", version, runtime.Version()); err != nil {
+	return "(devel)"
+}
+
+func versionCommand(stdout, stderr io.Writer) int {
+	if _, err := fmt.Fprintf(stdout, "gglint %s %s\n", moduleVersion(), runtime.Version()); err != nil {
 		return fail(stderr, exitFailure, fmt.Errorf("internal: %w", err))
 	}
 	return exitClean

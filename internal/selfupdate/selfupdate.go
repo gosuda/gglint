@@ -1,0 +1,233 @@
+// Package selfupdate replaces the running gglint binary with the latest
+// GitHub release archive for the current platform.
+package selfupdate
+
+import (
+	"archive/tar"
+	"archive/zip"
+	"bytes"
+	"compress/gzip"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"path"
+	"path/filepath"
+	"regexp"
+	"strings"
+
+	"golang.org/x/mod/semver"
+)
+
+// Repo is the GitHub repository that publishes gglint releases.
+const Repo = "https://github.com/gosuda/gglint"
+
+// maxArchive caps every download; a release archive is well under it.
+const maxArchive = 256 << 20
+
+var releaseTag = regexp.MustCompile(`^v\d+\.\d+\.\d+$`)
+
+// Config names the release source and the binary to replace.
+type Config struct {
+	Repo    string // repository URL serving /releases/latest and /releases/download
+	Current string // module version of the running binary, or "(devel)"
+	Exe     string // path of the binary to replace
+	GOOS    string
+	GOARCH  string
+	Client  *http.Client
+}
+
+// Result reports what Update did.
+type Result struct {
+	From, To string
+	Updated  bool
+}
+
+// Update installs the latest release over cfg.Exe unless the running version
+// is already at or past it. A build without a semver version always updates.
+func Update(ctx context.Context, cfg Config) (Result, error) {
+	tag, err := latestTag(ctx, cfg)
+	if err != nil {
+		return Result{}, err
+	}
+	res := Result{From: cfg.Current, To: tag}
+	if semver.IsValid(cfg.Current) && semver.Compare(cfg.Current, tag) >= 0 {
+		return res, nil
+	}
+	bin, err := download(ctx, cfg, tag)
+	if err != nil {
+		return res, err
+	}
+	if err := replace(cfg.Exe, bin); err != nil {
+		return res, err
+	}
+	res.Updated = true
+	return res, nil
+}
+
+// download fetches the release archive for cfg's platform, checks it against
+// the published sha256, and returns the gglint binary inside it.
+func download(ctx context.Context, cfg Config, tag string) ([]byte, error) {
+	name := fmt.Sprintf("gglint-%s-%s-%s", tag, cfg.GOOS, cfg.GOARCH)
+	base := cfg.Repo + "/releases/download/" + tag + "/"
+	asset, extract := name+".tar.gz", fromTarGz(name+"/gglint")
+	if cfg.GOOS == "windows" {
+		asset, extract = name+".zip", fromZip(name+"/gglint.exe")
+	}
+	archive, err := fetch(ctx, cfg.Client, base+asset)
+	if err != nil {
+		return nil, err
+	}
+	sum, err := fetch(ctx, cfg.Client, base+asset+".sha256")
+	if err != nil {
+		return nil, err
+	}
+	if verr := verify(archive, sum, asset); verr != nil {
+		return nil, verr
+	}
+	bin, err := extract(archive)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", asset, err)
+	}
+	return bin, nil
+}
+
+// latestTag reads the tag from the redirect of /releases/latest, which needs no
+// API token and has no API rate limit.
+func latestTag(ctx context.Context, cfg Config) (string, error) {
+	client := *cfg.Client
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	url := cfg.Repo + "/releases/latest"
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, http.NoBody)
+	if err != nil {
+		return "", err
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return "", fmt.Errorf("resolve latest release: %w", err)
+	}
+	defer resp.Body.Close()
+	loc := resp.Header.Get("Location")
+	if resp.StatusCode/100 != 3 || loc == "" {
+		return "", fmt.Errorf("resolve latest release: %s answered %s without a redirect", url, resp.Status)
+	}
+	tag := path.Base(loc)
+	if !releaseTag.MatchString(tag) {
+		return "", fmt.Errorf("resolve latest release: redirect %q names no vMAJOR.MINOR.PATCH tag", loc)
+	}
+	return tag, nil
+}
+
+func fetch(ctx context.Context, client *http.Client, url string) ([]byte, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, http.NoBody)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("download %s: %w", url, err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("download %s: %s", url, resp.Status)
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxArchive+1))
+	if err != nil {
+		return nil, fmt.Errorf("download %s: %w", url, err)
+	}
+	if len(data) > maxArchive {
+		return nil, fmt.Errorf("download %s: larger than %d bytes", url, maxArchive)
+	}
+	return data, nil
+}
+
+func verify(archive, sumFile []byte, asset string) error {
+	fields := strings.Fields(string(sumFile))
+	if len(fields) == 0 {
+		return fmt.Errorf("%s.sha256 is empty", asset)
+	}
+	got := sha256.Sum256(archive)
+	if !strings.EqualFold(fields[0], hex.EncodeToString(got[:])) {
+		return fmt.Errorf("%s: sha256 %x does not match the published %s", asset, got, fields[0])
+	}
+	return nil
+}
+
+func fromZip(member string) func([]byte) ([]byte, error) {
+	return func(archive []byte) ([]byte, error) {
+		zr, err := zip.NewReader(bytes.NewReader(archive), int64(len(archive)))
+		if err != nil {
+			return nil, err
+		}
+		f, err := zr.Open(member)
+		if err != nil {
+			return nil, err
+		}
+		defer f.Close()
+		return readCapped(f)
+	}
+}
+
+func fromTarGz(member string) func([]byte) ([]byte, error) {
+	return func(archive []byte) ([]byte, error) {
+		gz, err := gzip.NewReader(bytes.NewReader(archive))
+		if err != nil {
+			return nil, err
+		}
+		tr := tar.NewReader(gz)
+		for {
+			hdr, err := tr.Next()
+			if errors.Is(err, io.EOF) {
+				return nil, fmt.Errorf("archive has no %s", member)
+			}
+			if err != nil {
+				return nil, err
+			}
+			if hdr.Name == member && hdr.Typeflag == tar.TypeReg {
+				return readCapped(tr)
+			}
+		}
+	}
+}
+
+func readCapped(r io.Reader) ([]byte, error) {
+	data, err := io.ReadAll(io.LimitReader(r, maxArchive+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > maxArchive {
+		return nil, fmt.Errorf("binary larger than %d bytes", maxArchive)
+	}
+	return data, nil
+}
+
+// replace writes bin beside exe and renames it over exe, so a failed update
+// leaves the old binary in place. Windows cannot replace a running executable
+// but can rename it, so the old binary moves aside to exe+".old" first.
+func replace(exe string, bin []byte) error {
+	exe, err := filepath.EvalSymlinks(exe)
+	if err != nil {
+		return err
+	}
+	old, err := os.Stat(exe)
+	if err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(exe), ".gglint-update-*")
+	if err != nil {
+		return err
+	}
+	_, werr := tmp.Write(bin)
+	cerr := tmp.Close()
+	if err := errors.Join(werr, cerr, os.Chmod(tmp.Name(), old.Mode().Perm())); err != nil {
+		return errors.Join(err, os.Remove(tmp.Name()))
+	}
+	if err := swap(tmp.Name(), exe); err != nil {
+		return errors.Join(err, os.Remove(tmp.Name()))
+	}
+	return nil
+}
