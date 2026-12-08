@@ -149,7 +149,7 @@ jobs:
           name="gglint-$RELEASE_TAG-${{ matrix.target }}"
           cd dist
           if [ "${{ matrix.archive }}" = zip ]; then
-            unzip -q "$name.zip"
+            "$(cygpath -u "$SYSTEMROOT")/System32/tar.exe" -xf "$name.zip"
             bin="$name/gglint.exe"
           else
             tar -xzf "$name.tar.gz"
