@@ -1,0 +1,57 @@
+package checklinkname
+
+import (
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"go/types"
+	"testing"
+
+	"golang.org/x/tools/go/analysis"
+)
+
+func TestSplitImportPathKeepsDottedImportPath(t *testing.T) {
+	t.Parallel()
+	pkg := types.NewPackage("runtime", "runtime")
+	cases := []struct{ symbol, path, name string }{
+		{"golang.org/x/net/internal/http3_test.protocolSetHTTP3", "golang.org/x/net/internal/http3_test", "protocolSetHTTP3"},
+		{"sync.runtime_canSpin", "sync", "runtime_canSpin"},
+		{"runtime..inittask", "runtime", ".inittask"},
+		{"fastrand", "runtime", "fastrand"},
+	}
+	for _, tc := range cases {
+		path, name := splitImportPath(pkg, tc.symbol)
+		if path != tc.path || name != tc.name {
+			t.Errorf("splitImportPath(%q) = %q, %q; want %q, %q", tc.symbol, path, name, tc.path, tc.name)
+		}
+	}
+}
+
+func TestRecordPushesRecordsOnlyDefinitions(t *testing.T) {
+	t.Parallel()
+	const src = `package p
+
+//go:linkname push other.defined
+func push(n int) bool { return n > 0 }
+
+//go:linkname pull other.pulled
+func pull(n int) bool
+`
+	fset := token.NewFileSet()
+	f, err := parser.ParseFile(fset, "p.go", src, parser.ParseComments)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pkg, err := new(types.Config).Check("p", fset, []*ast.File{f}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rs := findAllSymbols(pkg)
+	recordPushes(&analysis.Pass{Pkg: pkg}, []*ast.File{f}, rs)
+	if got, ok := rs["other"]["defined"]; !ok || got != rs["p"]["push"] {
+		t.Errorf("rs[other][defined] = %q, %t; want push's signature %q", got, ok, rs["p"]["push"])
+	}
+	if sig, ok := rs["other"]["pulled"]; ok {
+		t.Errorf("rs[other][pulled] = %q; want absent, a body-less local pulls the symbol", sig)
+	}
+}
