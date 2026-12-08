@@ -27,6 +27,7 @@ func updateCommand(ctx context.Context, args []string, stdout, stderr io.Writer)
 		GOOS:    runtime.GOOS,
 		GOARCH:  runtime.GOARCH,
 		Client:  http.DefaultClient,
+		Verify:  selfupdate.Attested,
 	})
 	if err != nil {
 		return fail(stderr, exitFailure, fmt.Errorf("update: %w", err))

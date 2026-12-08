@@ -8,13 +8,12 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"os"
+	"os/exec"
 	"path"
 	"path/filepath"
 	"regexp"
@@ -39,6 +38,24 @@ type Config struct {
 	GOOS    string
 	GOARCH  string
 	Client  *http.Client
+	// Verify proves the downloaded archive at path came from the release
+	// workflow; the CLI uses Attested.
+	Verify func(ctx context.Context, archive string) error
+}
+
+// Attested accepts an archive only when GitHub holds a build provenance
+// attestation for it signed by gglint's release workflow. A checksum served
+// beside the archive would prove nothing: whoever can replace one can
+// replace both.
+func Attested(ctx context.Context, archive string) error {
+	repo := strings.TrimPrefix(Repo, "https://github.com/")
+	cmd := exec.CommandContext(ctx, "gh", "attestation", "verify", archive,
+		"--repo", repo, "--signer-workflow", repo+"/.github/workflows/release.yml")
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("verify provenance with the GitHub CLI (gh attestation verify): %w: %s", err, bytes.TrimSpace(out))
+	}
+	return nil
 }
 
 // Result reports what Update did.
@@ -69,8 +86,8 @@ func Update(ctx context.Context, cfg Config) (Result, error) {
 	return res, nil
 }
 
-// download fetches the release archive for cfg's platform, checks it against
-// the published sha256, and returns the gglint binary inside it.
+// download fetches the release archive for cfg's platform, verifies its
+// provenance, and returns the gglint binary inside it.
 func download(ctx context.Context, cfg Config, tag string) ([]byte, error) {
 	name := fmt.Sprintf("gglint-%s-%s-%s", tag, cfg.GOOS, cfg.GOARCH)
 	base := cfg.Repo + "/releases/download/" + tag + "/"
@@ -82,11 +99,7 @@ func download(ctx context.Context, cfg Config, tag string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	sum, err := fetch(ctx, cfg.Client, base+asset+".sha256")
-	if err != nil {
-		return nil, err
-	}
-	if verr := verify(archive, sum, asset); verr != nil {
+	if verr := verify(ctx, cfg.Verify, archive, asset); verr != nil {
 		return nil, verr
 	}
 	bin, err := extract(archive)
@@ -145,14 +158,19 @@ func fetch(ctx context.Context, client *http.Client, url string) ([]byte, error)
 	return data, nil
 }
 
-func verify(archive, sumFile []byte, asset string) error {
-	fields := strings.Fields(string(sumFile))
-	if len(fields) == 0 {
-		return fmt.Errorf("%s.sha256 is empty", asset)
+// verify writes archive to a private temporary file for the verifier.
+func verify(ctx context.Context, verifier func(context.Context, string) error, archive []byte, asset string) error {
+	dir, err := os.MkdirTemp("", "gglint-update-")
+	if err != nil {
+		return err
 	}
-	got := sha256.Sum256(archive)
-	if !strings.EqualFold(fields[0], hex.EncodeToString(got[:])) {
-		return fmt.Errorf("%s: sha256 %x does not match the published %s", asset, got, fields[0])
+	defer os.RemoveAll(dir)
+	file := filepath.Join(dir, asset)
+	if err := os.WriteFile(file, archive, 0o600); err != nil {
+		return err
+	}
+	if err := verifier(ctx, file); err != nil {
+		return fmt.Errorf("%s: %w", asset, err)
 	}
 	return nil
 }

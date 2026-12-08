@@ -145,7 +145,7 @@ linters:
           - goconst
           - gocognit
           - gosec
-      - path: internal/(driver/driver|analyzers/checkescape/archive)\.go
+      - path: internal/(driver/driver|analyzers/checkescape/archive|selfupdate/selfupdate)\.go
         text: G204
         linters:
           - gosec
