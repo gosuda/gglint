@@ -28,7 +28,10 @@ const Repo = "https://github.com/gosuda/gglint"
 // maxArchive caps every download; a release archive is well under it.
 const maxArchive = 256 << 20
 
-var releaseTag = regexp.MustCompile(`^v\d+\.\d+\.\d+$`)
+var (
+	releaseTag   = regexp.MustCompile(`^v\d+\.\d+\.\d+$`)
+	commitDigest = regexp.MustCompile(`^[0-9a-f]{40}$`)
+)
 
 // Config names the release source and the binary to replace.
 type Config struct {
@@ -38,24 +41,45 @@ type Config struct {
 	GOOS    string
 	GOARCH  string
 	Client  *http.Client
-	// Verify proves the downloaded archive at path came from the release
-	// workflow; the CLI uses Attested.
-	Verify func(ctx context.Context, archive string) error
+	// Verify binds the archive and its signer to the release tag's commit on main.
+	Verify func(ctx context.Context, archive, tag string) error
 }
 
-// Attested accepts an archive only when GitHub holds a build provenance
-// attestation for it signed by gglint's release workflow. A checksum served
-// beside the archive would prove nothing: whoever can replace one can
-// replace both.
-func Attested(ctx context.Context, archive string) error {
+// Attested verifies the archive against the selected tag's commit on main.
+func Attested(ctx context.Context, archive, tag string) error {
+	digest, err := releaseCommit(ctx, tag)
+	if err != nil {
+		return err
+	}
 	repo := strings.TrimPrefix(Repo, "https://github.com/")
 	cmd := exec.CommandContext(ctx, "gh", "attestation", "verify", archive,
-		"--repo", repo, "--signer-workflow", repo+"/.github/workflows/release.yml")
+		"--hostname", "github.com", "--repo", repo,
+		"--signer-workflow", repo+"/.github/workflows/release.yml",
+		"--signer-digest", digest, "--source-digest", digest)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("verify provenance with the GitHub CLI (gh attestation verify): %w: %s", err, bytes.TrimSpace(out))
 	}
 	return nil
+}
+
+func releaseCommit(ctx context.Context, tag string) (string, error) {
+	if !releaseTag.MatchString(tag) {
+		return "", errors.New("invalid release tag")
+	}
+	repo := strings.TrimPrefix(Repo, "https://github.com/")
+	endpoint := "repos/" + repo + "/compare/refs%2Ftags%2F" + tag + "...refs%2Fheads%2Fmain"
+	cmd := exec.CommandContext(ctx, "gh", "api", "--hostname", "github.com", endpoint,
+		"--jq", `if .status == "ahead" or .status == "identical" then .base_commit.sha else error("release tag is not on main") end`)
+	out, err := cmd.Output()
+	if err != nil {
+		return "", fmt.Errorf("authorize release commit with the GitHub CLI: %w", err)
+	}
+	digest := strings.TrimSpace(string(out))
+	if !commitDigest.MatchString(digest) {
+		return "", errors.New("GitHub returned an invalid release commit")
+	}
+	return digest, nil
 }
 
 // Result reports what Update did.
@@ -99,7 +123,7 @@ func download(ctx context.Context, cfg Config, tag string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	if verr := verify(ctx, cfg.Verify, archive, asset); verr != nil {
+	if verr := cfg.verify(ctx, archive, asset, tag); verr != nil {
 		return nil, verr
 	}
 	bin, err := extract(archive)
@@ -159,7 +183,7 @@ func fetch(ctx context.Context, client *http.Client, url string) ([]byte, error)
 }
 
 // verify writes archive to a private temporary file for the verifier.
-func verify(ctx context.Context, verifier func(context.Context, string) error, archive []byte, asset string) error {
+func (cfg Config) verify(ctx context.Context, archive []byte, asset, tag string) error {
 	dir, err := os.MkdirTemp("", "gglint-update-")
 	if err != nil {
 		return err
@@ -169,7 +193,7 @@ func verify(ctx context.Context, verifier func(context.Context, string) error, a
 	if err := os.WriteFile(file, archive, 0o600); err != nil {
 		return err
 	}
-	if err := verifier(ctx, file); err != nil {
+	if err := cfg.Verify(ctx, file, tag); err != nil {
 		return fmt.Errorf("%s: %w", asset, err)
 	}
 	return nil

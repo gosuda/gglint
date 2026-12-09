@@ -78,9 +78,9 @@ func zipped(t *testing.T, name, body string) []byte {
 	return buf.Bytes()
 }
 
-func accept(context.Context, string) error { return nil }
+func accept(context.Context, string, string) error { return nil }
 
-func run(t *testing.T, srv *httptest.Server, goos, current string, verify func(context.Context, string) error) (selfupdate.Result, string, error) {
+func run(t *testing.T, srv *httptest.Server, goos, current string, verify func(context.Context, string, string) error) (selfupdate.Result, string, error) {
 	t.Helper()
 	exe := filepath.Join(t.TempDir(), "gglint")
 	if err := os.WriteFile(exe, []byte("old binary"), 0o755); err != nil {
@@ -121,7 +121,7 @@ func TestUpdate_keepsBinaryAtOrPastLatest(t *testing.T) {
 
 func TestUpdate_refusesUnattestedArchive(t *testing.T) {
 	t.Parallel()
-	reject := func(context.Context, string) error { return errors.New("no attestation") }
+	reject := func(context.Context, string, string) error { return errors.New("no attestation") }
 	res, got, err := run(t, release(t, "linux"), "linux", "(devel)", reject)
 	if err == nil || res.Updated || got != "old binary" {
 		t.Fatalf("res %+v, binary %q, err %v; want an error and the old binary", res, got, err)
