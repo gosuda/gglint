@@ -8,6 +8,6 @@ tests = true
 rules = ["gosec"]
 
 [[exclude]]
-paths = ["^internal/(driver/driver|analyzers/checkescape/archive)\\.go$"]
+paths = ["^internal/(driver/driver|analyzers/checkescape/archive|selfupdate/selfupdate)\\.go$"]
 rules = ["gosec"]
 text = "^G204: "

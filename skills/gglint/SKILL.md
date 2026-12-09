@@ -13,7 +13,7 @@ Keep scans read-only unless repairs are requested. Installation, policy changes,
 ## Establish scope and policy
 
 1. Locate the module, requested package patterns, and existing CI or task-runner invocation. Reuse its settings. Without package arguments, `gglint run` targets `./...`.
-2. On first use or a version change, inspect `gglint version`, `gglint run -h`, and `gglint rules -h`. Help requests exit `2` intentionally. A missing binary is a missing prerequisite, not permission to install it.
+2. On first use or a version change, inspect `gglint version`, `gglint run -h`, and `gglint rules -h`. Help requests exit `2` intentionally. A missing binary is a missing prerequisite, not permission to install it. `gglint update` replaces the binary with the latest release; run it only when an update is requested.
 3. Read the effective `gglint.toml`. Automatic discovery walks upward from the working directory and stops at a Git boundary or a world-writable directory. `-config PATH` selects a file explicitly. A normal run names the loaded config on stderr.
 4. Inspect `gglint rules -selected`. With an explicit config, use `gglint rules -selected -config PATH`. Plain `gglint rules` shows the catalog, not the repository's selected rules.
 5. Record mode, enabled rules, disabled rules, test coverage settings, build tags, complexity limits, and exclusions. Preserve that policy during repairs.
