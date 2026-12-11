@@ -67,6 +67,10 @@ install_binary() {
   mkdir -p -- "$dir"
   staged="$dir/.gglint.$$"
   install -m 0755 -- "$source" "$staged"
+  if ! "$staged" version; then
+    rm -f -- "$staged"
+    die "the downloaded binary does not run on this system"
+  fi
   mv -f -- "$staged" "$dir/gglint"
 }
 
@@ -92,7 +96,6 @@ main() {
   tar -xzf "$work/$archive" -C "$work" "$name/gglint"
   install_binary "$work/$name/gglint" "$install_dir"
 
-  "$install_dir/gglint" version || die "the installed binary does not run"
   printf 'Installed gglint to %s\n' "$install_dir/gglint"
 
   case ":$PATH:" in
