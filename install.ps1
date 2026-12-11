@@ -37,10 +37,11 @@ function Install-Gglint {
 
     $base = if ($env:GGLINT_BASE_URL) { $env:GGLINT_BASE_URL } else { 'https://github.com/gosuda/gglint' }
     $installDir = if ($env:GGLINT_INSTALL_DIR) { $env:GGLINT_INSTALL_DIR } else { Join-Path $HOME '.local\bin' }
-    $platform = switch ([Runtime.InteropServices.RuntimeInformation]::OSArchitecture) {
-        'X64' { 'windows-amd64' }
-        'Arm64' { 'windows-arm64' }
-        default { throw "unsupported architecture $_" }
+    $machine = if ($env:PROCESSOR_ARCHITEW6432) { $env:PROCESSOR_ARCHITEW6432 } else { $env:PROCESSOR_ARCHITECTURE }
+    $platform = switch ($machine) {
+        'AMD64' { 'windows-amd64' }
+        'ARM64' { 'windows-arm64' }
+        default { throw "unsupported architecture $machine" }
     }
 
     $tag = Resolve-Tag $base
