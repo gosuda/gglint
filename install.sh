@@ -13,6 +13,16 @@ cleanup() {
   [ -z "$work" ] || rm -rf -- "$work"
 }
 
+require_secure_base() {
+  case "$1" in
+    *@*) die "GGLINT_BASE_URL must not contain credentials" ;;
+    https://*) ;;
+    http://localhost | http://localhost[:/]* | http://127.0.0.1 | http://127.0.0.1[:/]*) ;;
+    "http://[::1]" | "http://[::1]"[:/]*) ;;
+    *) die "GGLINT_BASE_URL must start with https://: $1" ;;
+  esac
+}
+
 detect_platform() {
   local os arch
   case "$(uname -s)" in
@@ -78,6 +88,7 @@ main() {
   local base="${GGLINT_BASE_URL:-https://github.com/$repository}"
   local install_dir="${GGLINT_INSTALL_DIR:-$HOME/.local/bin}"
   local platform tag name archive
+  require_secure_base "$base"
 
   platform="$(detect_platform)"
   tag="$(resolve_tag "$base")"
