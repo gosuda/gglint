@@ -50,6 +50,7 @@ function Install-Gglint {
     $base = if ($env:GGLINT_BASE_URL) { $env:GGLINT_BASE_URL } else { 'https://github.com/gosuda/gglint' }
     Assert-SecureBase $base
     $installDir = if ($env:GGLINT_INSTALL_DIR) { $env:GGLINT_INSTALL_DIR } else { Join-Path $HOME '.local\bin' }
+    $installDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($installDir)
     $machine = if ($env:PROCESSOR_ARCHITEW6432) { $env:PROCESSOR_ARCHITEW6432 } else { $env:PROCESSOR_ARCHITECTURE }
     $platform = switch ($machine) {
         'AMD64' { 'windows-amd64' }
