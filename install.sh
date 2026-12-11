@@ -74,7 +74,6 @@ verify_checksum() {
 
 install_binary() {
   local source="$1" dir="$2" staged
-  mkdir -p -- "$dir"
   staged="$dir/.gglint.$$"
   install -m 0755 -- "$source" "$staged"
   if ! "$staged" version; then
@@ -105,6 +104,8 @@ main() {
   fetch "$base/releases/download/$tag/$archive.sha256" "$work/$archive.sha256"
   verify_checksum "$work/$archive"
   tar -xzf "$work/$archive" -C "$work" "$name/gglint"
+  mkdir -p -- "$install_dir"
+  install_dir="$(cd -- "$install_dir" && pwd)" || die "cannot use the install directory $install_dir"
   install_binary "$work/$name/gglint" "$install_dir"
 
   printf 'Installed gglint to %s\n' "$install_dir/gglint"
