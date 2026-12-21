@@ -31,6 +31,11 @@ func writeUsetestingSrc(t *testing.T, src string) string {
 func analyzeUsetestingSrc(t *testing.T, src string) []analysis.Diagnostic {
 	t.Helper()
 	pkg := loadUsetestingPackage(t, writeUsetestingSrc(t, src))
+	return analyzeUsetestingPkg(t, pkg)
+}
+
+func analyzeUsetestingPkg(t *testing.T, pkg *packages.Package) []analysis.Diagnostic {
+	t.Helper()
 	graph, err := checker.Analyze([]*analysis.Analyzer{buildUsetestingAnalyzer(t)}, []*packages.Package{pkg}, nil)
 	if err != nil {
 		t.Fatalf("analyze: %v", err)
@@ -137,4 +142,52 @@ func TestUsetestingKeepsFixForNestedLiteralInNamedTest(t *testing.T) {
 		return
 	}
 	t.Fatal("want one CreateTemp finding with a fix, got none")
+}
+
+func TestUsetestingChecksBindingsAndPreservesArguments(t *testing.T) {
+	t.Parallel()
+	const src = `package p
+
+import (
+	"os"
+	"testing"
+)
+
+type fake struct{}
+func (fake) CreateTemp(string, string) (int, int) { return 0, 0 }
+func pattern() string { return "x" }
+
+func TestTemp(t *testing.T) {
+	if t := 1; t > 0 {
+		_, _ = os.CreateTemp("", "x")
+	}
+	{
+		os := fake{}
+		_, _ = os.CreateTemp("", "x")
+	}
+	_, _ = os.CreateTemp(/* dir */ "", /* keep */ pattern())
+}
+`
+	pkg := loadUsetestingPackage(t, writeUsetestingSrc(t, src))
+	var edits []analysis.TextEdit
+	for _, d := range analyzeUsetestingPkg(t, pkg) {
+		for _, fix := range d.SuggestedFixes {
+			edits = append(edits, fix.TextEdits...)
+		}
+	}
+	if len(edits) != 1 {
+		t.Fatalf("got %d edits, want only the unshadowed call", len(edits))
+	}
+	edit := edits[0]
+	tf := pkg.Fset.File(edit.Pos)
+	got := src[:tf.Offset(edit.Pos)] + string(edit.NewText) + src[tf.Offset(edit.End):]
+	want := strings.Replace(src, `/* dir */ ""`, "/* dir */ t.TempDir()", 1)
+	if got != want {
+		t.Fatalf("got %s, want %s", got, want)
+	}
+	for _, d := range analyzeUsetestingSrc(t, got) {
+		if diagnosticHasFix(d) {
+			t.Fatalf("unexpected fix after rewriting: %s", d.Message)
+		}
+	}
 }

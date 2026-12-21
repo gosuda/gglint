@@ -2,15 +2,17 @@ package rules
 
 import (
 	"go/ast"
-	"go/token"
+	"go/types"
 	"maps"
 
 	"github.com/ldez/usetesting"
 	"golang.org/x/tools/go/analysis"
 	"golang.org/x/tools/go/analysis/passes/inspect"
 	"golang.org/x/tools/go/ast/inspector"
+	"golang.org/x/tools/go/types/typeutil"
 
 	"github.com/gosuda/gglint/internal/config"
+	"github.com/gosuda/gglint/internal/inspection"
 )
 
 func buildUsetesting(config.Config) []*analysis.Analyzer {
@@ -21,7 +23,6 @@ func guardBodyless(upstream *analysis.Analyzer) *analysis.Analyzer {
 	wrapped := *upstream
 	run := upstream.Run
 	wrapped.Run = func(pass *analysis.Pass) (any, error) {
-		files := pass.Files
 		next := *pass
 		if filtered, ok := withoutBodyless(pass.Files); ok {
 			results := make(map[*analysis.Analyzer]any, len(pass.ResultOf)+1)
@@ -29,110 +30,108 @@ func guardBodyless(upstream *analysis.Analyzer) *analysis.Analyzer {
 			results[inspect.Analyzer] = inspector.New(filtered)
 			next.ResultOf = results
 			next.Files = filtered
-			files = filtered
 		}
-		if bodies := brokenFixBodies(files); len(bodies) > 0 {
-			report := pass.Report
-			next.Report = func(d analysis.Diagnostic) {
-				if insideAny(d.Pos, bodies) {
-					d.SuggestedFixes = nil
-				}
-				report(d)
+		next.Report = func(d analysis.Diagnostic) {
+			if len(d.SuggestedFixes) > 0 {
+				d.SuggestedFixes = createTempFix(pass, d)
 			}
+			pass.Report(d)
 		}
 		return run(&next)
 	}
 	return &wrapped
 }
 
-func brokenFixBodies(files []*ast.File) []*ast.BlockStmt {
-	var bodies []*ast.BlockStmt
-	for _, file := range files {
-		bodies = appendFileBrokenBodies(bodies, file)
+// The upstream edit reprints the call and assumes the test parameter is
+// still visible. Keep the original call and replace only its directory.
+func createTempFix(pass *analysis.Pass, d analysis.Diagnostic) []analysis.SuggestedFix {
+	if len(d.SuggestedFixes) != 1 || len(d.SuggestedFixes[0].TextEdits) != 1 {
+		return nil
 	}
-	return bodies
+	fix := d.SuggestedFixes[0]
+	edit := fix.TextEdits[0]
+	if edit.End <= edit.Pos {
+		return nil
+	}
+	cur, found := inspection.Of(pass).Root().FindByPos(edit.Pos, edit.End)
+	if !found {
+		return nil
+	}
+	dir := createTempDir(pass.TypesInfo, cur.Node(), edit)
+	if dir == nil {
+		return nil
+	}
+	param := outerTestParam(pass.TypesInfo, cur)
+	scope := pass.Pkg.Scope().Innermost(dir.Pos())
+	if param == nil || scope == nil {
+		return nil
+	}
+	if _, visible := scope.LookupParent(param.Name(), dir.Pos()); visible != param {
+		return nil
+	}
+	fix.TextEdits = []analysis.TextEdit{{Pos: dir.Pos(), End: dir.End(), NewText: []byte(param.Name() + ".TempDir()")}}
+	return []analysis.SuggestedFix{fix}
 }
 
-func appendFileBrokenBodies(bodies []*ast.BlockStmt, file *ast.File) []*ast.BlockStmt {
-	var units []funcUnit
-	ast.Inspect(file, func(n ast.Node) bool {
-		var body *ast.BlockStmt
+func createTempDir(info *types.Info, node ast.Node, edit analysis.TextEdit) *ast.BasicLit {
+	call, ok := node.(*ast.CallExpr)
+	if !ok || len(call.Args) != 2 || call.Pos() != edit.Pos || call.End() != edit.End {
+		return nil
+	}
+	callee := typeutil.StaticCallee(info, call)
+	if callee == nil || callee.FullName() != "os.CreateTemp" {
+		return nil
+	}
+	dir, ok := call.Args[0].(*ast.BasicLit)
+	if !ok || dir.Value != `""` {
+		return nil
+	}
+	return dir
+}
+
+// usetesting visits nested callbacks as part of the outermost test.
+func outerTestParam(info *types.Info, cur inspector.Cursor) types.Object {
+	var param types.Object
+	for fn := range cur.Enclosing((*ast.FuncDecl)(nil), (*ast.FuncLit)(nil)) {
 		var ft *ast.FuncType
-		switch fn := n.(type) {
+		switch n := fn.Node().(type) {
 		case *ast.FuncDecl:
-			body, ft = fn.Body, fn.Type
+			ft = n.Type
 		case *ast.FuncLit:
-			body, ft = fn.Body, fn.Type
+			ft = n.Type
 		default:
-			return true
+			continue
 		}
-		if body != nil {
-			units = append(units, funcUnit{body: body, typ: ft})
+		if ft.Params.NumFields() == 0 {
+			continue
 		}
-		return true
-	})
-	for _, u := range units {
-		if firstParamBroken(u.typ) && !nestedInTest(u.body, units) {
-			bodies = append(bodies, u.body)
+		field := ft.Params.List[0]
+		if !isTestParamType(info.TypeOf(field.Type)) {
+			continue
 		}
-	}
-	return bodies
-}
-
-type funcUnit struct {
-	body *ast.BlockStmt
-	typ  *ast.FuncType
-}
-
-func nestedInTest(body *ast.BlockStmt, units []funcUnit) bool {
-	for _, u := range units {
-		if testParam(u.typ) != nil && body.Pos() > u.body.Pos() && body.End() <= u.body.End() {
-			return true
+		param = nil
+		if len(field.Names) > 0 && field.Names[0].Name != "_" {
+			param = info.Defs[field.Names[0]]
 		}
 	}
-	return false
+	return param
 }
 
-func firstParamBroken(ft *ast.FuncType) bool {
-	field := testParam(ft)
-	return field != nil && (len(field.Names) == 0 || field.Names[0].Name == "_")
-}
-
-func testParam(ft *ast.FuncType) *ast.Field {
-	if ft == nil || ft.Params == nil || len(ft.Params.List) == 0 {
-		return nil
+func isTestParamType(t types.Type) bool {
+	t = types.Unalias(t)
+	ptr, pointer := t.(*types.Pointer)
+	if pointer {
+		t = types.Unalias(ptr.Elem())
 	}
-	field := ft.Params.List[0]
-	if !isTestingType(field.Type) {
-		return nil
-	}
-	return field
-}
-
-func isTestingType(expr ast.Expr) bool {
-	if star, ok := expr.(*ast.StarExpr); ok {
-		sel, ok := star.X.(*ast.SelectorExpr)
-		if !ok {
-			return false
-		}
-		id, ok := sel.X.(*ast.Ident)
-		return ok && id.Name == "testing" && (sel.Sel.Name == "T" || sel.Sel.Name == "B")
-	}
-	sel, ok := expr.(*ast.SelectorExpr)
-	if !ok {
+	named, ok := t.(*types.Named)
+	if !ok || named.Obj().Pkg() == nil || named.Obj().Pkg().Path() != "testing" {
 		return false
 	}
-	id, ok := sel.X.(*ast.Ident)
-	return ok && id.Name == "testing" && sel.Sel.Name == "TB"
-}
-
-func insideAny(pos token.Pos, bodies []*ast.BlockStmt) bool {
-	for _, body := range bodies {
-		if pos >= body.Pos() && pos <= body.End() {
-			return true
-		}
+	name := named.Obj().Name()
+	if pointer {
+		return name == "T" || name == "B"
 	}
-	return false
+	return name == "TB"
 }
 
 func withoutBodyless(files []*ast.File) ([]*ast.File, bool) {
