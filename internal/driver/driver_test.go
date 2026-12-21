@@ -315,12 +315,17 @@ func readFile(t *testing.T, path string) string {
 
 func TestFixErrorClassification(t *testing.T) {
 	t.Setenv("PATH", os.Getenv("PATH"))
+	const failure = `{"m/z":{"nilness":{"error":"boom"}}}`
+	const diagnostic = `{"m/a":{"printf":[{"posn":"a.go:1:1","message":"bad verb"}]}}`
 	cases := []struct {
 		name    string
 		run     goRun
 		wantErr string
 	}{
 		{"success", goRun{}, "<nil>"},
+		{"valid report", goRun{stdout: diagnostic}, "<nil>"},
+		{"first unit failed", goRun{stdout: failure + "\n" + diagnostic}, "internal: m/z: nilness: boom"},
+		{"last unit failed", goRun{stdout: diagnostic + "\n" + failure}, "internal: m/z: nilness: boom"},
 		{"failure with a source position", goRun{stderr: "# m/a\n./a.go:1:2: undefined: x\n", code: 1}, "<nil>"},
 		{"failure without a source position", goRun{stderr: "\ngo: go.mod file not found\n\n", code: 1}, "load: go: go.mod file not found"},
 	}
@@ -332,6 +337,19 @@ func TestFixErrorClassification(t *testing.T) {
 				t.Fatalf("Fix error = %q, want %q", got, c.wantErr)
 			}
 		})
+	}
+}
+
+func TestFixRejectsTruncatedReportBeforeCollectingFiles(t *testing.T) {
+	const refused = "gglint: refused gen.go: generated file"
+	bin := installGo(t, goRun{stdout: `{"m/a":`, stderr: refused + "\n"})
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	got, err := driver.Fix(t.Context(), invocation(t.TempDir()))
+	if err == nil || !strings.HasPrefix(err.Error(), "load: decode go vet output: ") {
+		t.Fatalf("Fix error = %v, want a decode failure", err)
+	}
+	if len(got.Files) != 0 || !slices.Equal(got.Refusals, []string{refused}) {
+		t.Fatalf("Fix result = %+v, want only the refusal", got)
 	}
 }
 
