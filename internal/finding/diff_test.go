@@ -1,6 +1,7 @@
 package finding_test
 
 import (
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -95,5 +96,20 @@ func TestResolveRevisionPinsTreeBeforeEdits(t *testing.T) {
 	in := []finding.Finding{{Pos: at(file, 3, 1), Rule: "r"}}
 	if got := process(t, in, finding.Options{WorkDir: repo, NewFromRev: rev}); len(got) != 1 {
 		t.Fatalf("lost change against pinned revision: %v", got)
+	}
+}
+
+func TestDiffKeepsCheckoutSpelling(t *testing.T) {
+	repo := committedRepo(t, map[string]string{"a/p.go": fiveLines, "b/p.go": fiveLines})
+	link := filepath.Join(t.TempDir(), "checkout")
+	if err := os.Symlink(repo, link); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+	path := filepath.Join(link, "b", "p.go")
+	writeFile(t, path, strings.Replace(fiveLines, "one = 1", "one = 11", 1))
+	in := []finding.Finding{{Pos: at(path, 3, 1), Rule: "r"}}
+	got := keys(process(t, in, finding.Options{WorkDir: filepath.Join(link, "a"), NewFromRev: "HEAD"}))
+	if !slices.Equal(got, []string{"../b/p.go:3:1 r "}) {
+		t.Fatalf("unexpected sibling: %v", got)
 	}
 }

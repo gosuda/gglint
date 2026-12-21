@@ -66,6 +66,16 @@ func changedSince(ctx context.Context, fs []Finding, dir, rev string) ([]Finding
 	if err != nil {
 		return nil, fmt.Errorf("diff: %w", err)
 	}
+	// Git reports a physical work tree. Keep the caller's spelling on
+	// findings and resolve the invocation directory only for matching.
+	physical, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return nil, fmt.Errorf("diff: resolve work directory: %w", err)
+	}
+	return filterChanges(fs, paths, root, physical)
+}
+
+func filterChanges(fs []Finding, paths changes, root, dir string) ([]Finding, error) {
 	kept := fs[:0]
 	for _, f := range fs {
 		if f.Rule == TypecheckRule {
@@ -132,29 +142,35 @@ func changedPaths(ctx context.Context, root, rev string) (changes, error) {
 func parsePatch(patch []byte) (changes, error) {
 	paths := make(changes)
 	var name string
-	var err error
 	var inHeader bool
 	for raw := range bytes.Lines(patch) {
 		switch {
 		case bytes.HasPrefix(raw, []byte("diff --git ")):
 			name, inHeader = "", true
 		case inHeader && bytes.HasPrefix(raw, []byte("+++ ")):
-			inHeader = false
-			name, err = destination(string(bytes.TrimSuffix(raw[4:], []byte("\n"))))
+			dst, err := destination(string(bytes.TrimSuffix(raw[4:], []byte("\n"))))
 			if err != nil {
 				return nil, err
 			}
+			name, inHeader = dst, false
 		case name != "" && bytes.HasPrefix(raw, []byte("@@ ")):
-			h, err := destinationHunk(string(raw))
-			if err != nil {
+			if err := paths.addHunk(name, string(raw)); err != nil {
 				return nil, err
-			}
-			if h.count > 0 {
-				paths[name] = append(paths[name], h)
 			}
 		}
 	}
 	return paths, nil
+}
+
+func (paths changes) addHunk(name, header string) error {
+	h, err := destinationHunk(header)
+	if err != nil {
+		return err
+	}
+	if h.count > 0 {
+		paths[name] = append(paths[name], h)
+	}
+	return nil
 }
 
 func destination(header string) (string, error) {

@@ -28,8 +28,10 @@ func TestNolintKeepsUnrelatedRemappedDiagnostics(t *testing.T) {
 	if err := json.Unmarshal([]byte(got.stdout), &doc); err != nil {
 		t.Fatal(err)
 	}
-	assertResult(t, gglint(t, dir, "run", "-mode", "basic", "./a"), result{code: 1, stderr: configLine(testsOff),
-		stdout: "a/virtual_test.go:100:1: " + printfMessage("a", "reported") + " [printf]\ngglint: 1 findings in 1 files (mode basic) printf=1\n"})
+	assertResult(t, gglint(t, dir, "run", "-mode", "basic", "./a"), result{
+		code: 1, stderr: configLine(testsOff),
+		stdout: "a/virtual_test.go:100:1: " + printfMessage("a", "reported") + " [printf]\ngglint: 1 findings in 1 files (mode basic) printf=1\n",
+	})
 	want := []jsonFinding{{
 		Rule:    "printf",
 		Path:    "a/virtual_test.go",
