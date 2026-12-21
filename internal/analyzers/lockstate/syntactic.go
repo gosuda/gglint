@@ -46,7 +46,7 @@ func checkLoopDefer(pass *analysis.Pass, g *flow.Graph, loops []flow.Loop, loop 
 	if !ok {
 		return
 	}
-	if !g.Reaches(ds, lockStmt, nil) {
+	if !reachesSameLock(pass.TypesInfo, g, ds, lockStmt, dk) {
 		return
 	}
 	skip, known := memo[dk]
@@ -61,6 +61,15 @@ func checkLoopDefer(pass *analysis.Pass, g *flow.Graph, loops []flow.Loop, loop 
 	}
 	recv := recvText(pass.TypesInfo, ds.Call)
 	pass.Reportf(ds.Call.Pos(), "the deferred unlock runs at function exit, so the second iteration locks %s while it is held: unlock at the end of each iteration", recv)
+}
+
+// After a break, the only path back to the lock may run through an outer
+// loop that declares a new receiver or replaces one of its fields.
+func reachesSameLock(info *types.Info, g *flow.Graph, from, to ast.Stmt, key flow.Key) bool {
+	decl := key.Root.Pos()
+	return g.Reaches(from, to, func(n ast.Node) bool {
+		return (n.Pos() <= decl && decl < n.End()) || flow.Assigns(info, n, key)
+	})
 }
 
 func receiverReplaced(info *types.Info, loop flow.Loop, key flow.Key) bool {

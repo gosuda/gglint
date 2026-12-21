@@ -72,3 +72,38 @@ func outerReplacementOnce() {
 		}
 	}
 }
+
+func outerReplacementAfterBreak() {
+	var s lockFields
+	for range 2 {
+		s.mu = new(sync.Mutex)
+		for range 2 {
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			break
+		}
+	}
+}
+
+func outerDeclarationAfterBreak() {
+	for range 2 {
+		var mu sync.Mutex
+		for range 2 {
+			mu.Lock()
+			defer mu.Unlock()
+			break
+		}
+	}
+}
+
+func outerSiblingAfterBreak() {
+	s := lockFields{mu: new(sync.Mutex)}
+	for range 2 {
+		s.other = new(sync.Mutex)
+		for range 2 {
+			s.mu.Lock()
+			defer s.mu.Unlock() // want "the deferred unlock runs at function exit"
+			break
+		}
+	}
+}
