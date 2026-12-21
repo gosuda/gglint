@@ -30,15 +30,15 @@ type runOptions struct {
 }
 
 func parseRunFlags(args []string, stderr io.Writer) (runOptions, error) {
-	var opts runOptions
+	opts := runOptions{format: report.FormatAgent}
 	fs := flag.NewFlagSet("run", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	fs.StringVar(&opts.configPath, "config", "", "path of gglint.toml")
-	fs.StringVar(&opts.mode, "mode", "", "basic, standard, or strict")
-	fs.StringVar(&opts.format, "format", report.FormatAgent, "agent, text, or json")
+	stringOption(fs, &opts.configPath, "config", "path of gglint.toml")
+	stringOption(fs, &opts.mode, "mode", "basic, standard, or strict")
+	stringOption(fs, &opts.format, "format", "agent, text, or json")
 	fs.BoolVar(&opts.fix, "fix", false, "apply admitted fixes, refuse the rest with a message, then report what is left")
-	fs.StringVar(&opts.newFromRev, "new-from-rev", "", "report only findings in lines changed since REV")
-	if err := parseOptions(fs, args); err != nil {
+	stringOption(fs, &opts.newFromRev, "new-from-rev", "report only findings in lines changed since REV")
+	if err := fs.Parse(args); err != nil {
 		return runOptions{}, err
 	}
 	opts.patterns = fs.Args()
@@ -51,19 +51,15 @@ func parseRunFlags(args []string, stderr io.Writer) (runOptions, error) {
 	return opts, nil
 }
 
-// An omitted option requests discovery or defaults. An explicit empty
-// override must fail before the command loads configuration or edits files.
-func parseOptions(fs *flag.FlagSet, args []string) error {
-	if err := fs.Parse(args); err != nil {
-		return err
-	}
-	var invalid error
-	fs.Visit(func(f *flag.Flag) {
-		if invalid == nil && f.Value.String() == "" {
-			invalid = fmt.Errorf("-%s requires a nonempty value", f.Name)
+// Validate every occurrence, including overrides followed by a valid value.
+func stringOption(fs *flag.FlagSet, dst *string, name, usage string) {
+	fs.Func(name, usage, func(value string) error {
+		if value == "" {
+			return errors.New("expected a nonempty value")
 		}
+		*dst = value
+		return nil
 	})
-	return invalid
 }
 
 type session struct {

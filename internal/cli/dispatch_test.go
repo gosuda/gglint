@@ -48,9 +48,21 @@ func TestCommandsRejectIgnoredArguments(t *testing.T) {
 	path := filepath.Join(dir, "i", "i.go")
 	before := readFile(t, path)
 	for _, args := range [][]string{
-		{"rules", "stray", "-selected"}, {"version", "-bogus"}, {"rules", "-mode="}, {"rules", "-selected", "-config", ""},
-		{"run", "-fix", "-mode=", "./i"}, {"run", "-fix", "-mode", "", "./i"}, {"run", "-fix", "-config=", "./i"},
-		{"run", "-fix", "-config", "", "./i"}, {"run", "-fix", "-new-from-rev=", "./i"}, {"run", "-fix", "-new-from-rev", "", "./i"},
+		{"run", "-fix", "-mode=", "-mode=standard", "./i"},
+		{"run", "-fix", "-config", "", "-config", "other.toml", "./i"},
+		{"run", "-fix", "-new-from-rev=", "-new-from-rev", "HEAD", "./i"},
+		{"rules", "-mode", "", "-mode=basic"},
+		{"run", "-format=", "-format=json", "./i"},
+		{"rules", "stray", "-selected"},
+		{"version", "-bogus"},
+		{"rules", "-mode="},
+		{"rules", "-selected", "-config", ""},
+		{"run", "-fix", "-mode=", "./i"},
+		{"run", "-fix", "-mode", "", "./i"},
+		{"run", "-fix", "-config=", "./i"},
+		{"run", "-fix", "-config", "", "./i"},
+		{"run", "-fix", "-new-from-rev=", "./i"},
+		{"run", "-fix", "-new-from-rev", "", "./i"},
 	} {
 		got := gglint(t, dir, args...)
 		if got.code != 2 || got.stdout != "" || !strings.Contains(got.stderr, "gglint: ") {

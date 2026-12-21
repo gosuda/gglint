@@ -300,9 +300,11 @@ func TestWritePropagatesTheWriterError(t *testing.T) {
 
 func TestAgentSeparatorsBelongToFormatter(t *testing.T) {
 	t.Parallel()
-	f := finding.Finding{Rule: "r", Pos: pos("dir\nname/a.go", 1, 1), Message: "part\tfix: data",
+	f := finding.Finding{
+		Rule: "r", Pos: pos("dir\nname/a.go", 1, 1), Message: "part\tfix: data",
 		Related: []finding.Related{{Position: pos("dir\tb.go", 2, 1), Message: "café\r\nhere"}},
-		Fixes:   []string{"use\tthis"}}
+		Fixes:   []string{"use\tthis"},
+	}
 	fs := []finding.Finding{f}
 	out := render(t, report.FormatAgent, config.Standard, "", fs)
 	want := "\"dir\\nname/a.go\":1:1: \"part\\tfix: data\" [r]\trelated: \"dir\\tb.go\":2:1: café here\tfix: \"use\\tthis\"\ngglint: 1 findings in 1 files (mode standard) r=1\n"
