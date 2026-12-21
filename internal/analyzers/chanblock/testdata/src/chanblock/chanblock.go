@@ -99,6 +99,14 @@ func operandOfDoneSelect(ctx context.Context, in, out chan int) {
 	}
 }
 
+func selectNestedOperands(sources, sinks chan chan int) {
+	select {
+	case <-(<-sources): // want `channel receive can block forever: select on ctx\.Done\(\)`
+	case (<-sinks) <- 1: // want `channel receive can block forever: select on ctx\.Done\(\)`
+	default:
+	}
+}
+
 func customDone(t task, in chan int) int {
 	select {
 	case <-t.Done():
