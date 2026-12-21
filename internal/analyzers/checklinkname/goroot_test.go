@@ -27,6 +27,30 @@ func TestSplitImportPathKeepsDottedImportPath(t *testing.T) {
 	}
 }
 
+func TestSplitImportPathWithOverlappingImports(t *testing.T) {
+	t.Parallel()
+	lib := types.NewPackage("example.org/lib", "lib")
+	longer := types.NewPackage("example.org/lib.v2", "libv2")
+	bridge := types.NewPackage("example.org/bridge", "bridge")
+	bridge.SetImports([]*types.Package{longer})
+	pkg := types.NewPackage("example.org/app.v2", "app")
+	pkg.SetImports([]*types.Package{lib, bridge})
+	cases := []struct{ symbol, path, name string }{
+		{"example.org/app.v2.scale", "example.org/app.v2", "scale"},
+		{"example.org/lib.v2.DoThing", "example.org/lib.v2", "DoThing"},
+		{"example.org/lib.DoThing", "example.org/lib", "DoThing"},
+		{"example.org/lib.v2.Server.ServeHTTP", "example.org/lib.v2", "Server.ServeHTTP"},
+		{"example.org/library.DoThing", "example.org/library", "DoThing"},
+		{"example.org/lib.v2x.DoThing", "example.org/lib", "v2x.DoThing"},
+	}
+	for _, tc := range cases {
+		path, name := splitImportPath(pkg, tc.symbol)
+		if path != tc.path || name != tc.name {
+			t.Errorf("splitImportPath(%q) = %q, %q; want %q, %q", tc.symbol, path, name, tc.path, tc.name)
+		}
+	}
+}
+
 func TestRecordPushesRecordsOnlyDefinitions(t *testing.T) {
 	t.Parallel()
 	const src = `package p

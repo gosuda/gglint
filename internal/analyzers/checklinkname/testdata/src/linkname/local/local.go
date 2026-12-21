@@ -4,6 +4,7 @@ package local
 import (
 	_ "unsafe"
 
+	_ "example.org/remote.v2"
 	_ "linkname/remote"
 )
 
@@ -17,6 +18,14 @@ func peek(p *int) uintptr
 
 //go:linkname scale linkname/remote.scale
 func scale(x int) int
+
+// want +2 `symbol "triple" has signature "func \(int\) \(int\)", expected signature "func \(float64\) \(float64\)"`
+
+//go:linkname triple example.org/remote.v2.triple
+func triple(x int) int
+
+//go:linkname halve example.org/remote.v2.halve
+func halve(x int) int
 
 //go:linkname twoField
 func twoField() {}

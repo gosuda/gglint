@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"golang.org/x/tools/go/analysis"
+	"golang.org/x/tools/go/types/typeutil"
 )
 
 // linknameFiles returns the files outside GOROOT, whose linknames are checked.
@@ -64,17 +65,43 @@ func functionsWithBody(files []*ast.File) map[string]bool {
 	return names
 }
 
-// splitImportPath splits a linkname target at the first dot after the last
-// slash, so a dotted import path such as golang.org/x/net/... stays whole.
-// splitSymbol splits at the first dot, and a key it cut would enter rs as a
-// package named "golang".
+// splitImportPath splits a linkname target into package path and name. Only
+// a final element with more than one dot is ambiguous, so only then does it
+// search reachable packages.
 func splitImportPath(pkg *types.Package, symbol string) (packagePath, name string) {
 	slash := strings.LastIndex(symbol, "/") + 1
+	if strings.Count(symbol[slash:], ".") > 1 {
+		if reachablePath, reachableName, ok := splitAtReachablePackage(pkg, symbol); ok {
+			return reachablePath, reachableName
+		}
+	}
+	if slash == 0 {
+		return splitSymbol(pkg, symbol)
+	}
 	dot := strings.Index(symbol[slash:], ".")
 	if dot < 0 {
 		return pkg.Path(), symbol
 	}
 	return symbol[:slash+dot], symbol[slash+dot+1:]
+}
+
+// splitAtReachablePackage returns the longest reachable package path that
+// prefixes symbol at a dot, with the remaining suffix as the name.
+func splitAtReachablePackage(pkg *types.Package, symbol string) (packagePath, name string, ok bool) {
+	lastSlash := strings.LastIndex(symbol, "/")
+	for _, dep := range typeutil.Dependencies(pkg) {
+		path := dep.Path()
+		if len(path) <= len(packagePath) || len(path) <= lastSlash {
+			continue
+		}
+		rest, found := strings.CutPrefix(symbol, path)
+		suffix, dotted := strings.CutPrefix(rest, ".")
+		if found && dotted {
+			packagePath = path
+			name = suffix
+		}
+	}
+	return packagePath, name, packagePath != ""
 }
 
 func realPath(path string) string {
