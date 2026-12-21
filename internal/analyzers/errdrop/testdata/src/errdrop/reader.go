@@ -1,0 +1,147 @@
+package errdrop
+
+import (
+	"bufio"
+	"bytes"
+	"io"
+)
+
+func discardOnFailure(r *bufio.Reader) error {
+	_, err := r.Peek(2)
+	if err != nil {
+		r.Discard(2) // want "the error of r.Discard is dropped"
+		return nil
+	}
+	return nil
+}
+
+func negativeDiscard(r *bufio.Reader) error {
+	if _, err := r.Peek(2); err == nil {
+		r.Discard(-1) // want "the error of r.Discard is dropped"
+		return nil
+	}
+	return nil
+}
+
+func discardReassigned(r, other *bufio.Reader) error {
+	_, err := r.Peek(2)
+	if err != nil {
+		return err
+	}
+	r = other
+	r.Discard(2) // want "the error of r.Discard is dropped"
+	return nil
+}
+
+func discardShadowed(r, other *bufio.Reader) error {
+	_, err := r.Peek(2)
+	if r := other; err == nil {
+		r.Discard(2) // want "the error of r.Discard is dropped"
+		return nil
+	}
+	return err
+}
+
+func discardShortMatch(r *bufio.Reader) error {
+	buf, err := r.Peek(2)
+	if bytes.Equal(buf, []byte("a")) {
+		r.Discard(2) // want "the error of r.Discard is dropped"
+		return nil
+	}
+	return err
+}
+
+func discardAfterCheck(r *bufio.Reader) error {
+	_, err := r.Peek(4)
+	if err != nil {
+		return err
+	}
+	r.Discard(2)
+	return nil
+}
+
+func discardAfterLen(r *bufio.Reader) error {
+	buf, err := r.Peek(4)
+	if len(buf) >= 2 {
+		r.Discard(2)
+		return nil
+	}
+	return err
+}
+
+func discardWithNoProof(r *bufio.Reader, force bool) error {
+	_, err := r.Peek(2)
+	if err == nil || force {
+		r.Discard(2) // want "the error of r.Discard is dropped"
+		return nil
+	}
+	return err
+}
+
+func unreadByteOnFailure(r io.ByteScanner) error {
+	_, err := r.ReadByte()
+	if err != nil {
+		r.UnreadByte() // want "the error of r.UnreadByte is dropped"
+		return nil
+	}
+	return nil
+}
+
+func unreadRuneOnFailure(r io.RuneScanner) error {
+	_, _, err := r.ReadRune()
+	if err == nil {
+		return nil
+	}
+	r.UnreadRune() // want "the error of r.UnreadRune is dropped"
+	return nil
+}
+
+func unreadAfterJoin(r io.ByteScanner) error {
+	_, err := r.ReadByte()
+	if err != nil {
+		_ = err
+	}
+	r.UnreadByte() // want "the error of r.UnreadByte is dropped"
+	return nil
+}
+
+func unreadAfterOverwrite(r io.ByteScanner) error {
+	_, err := r.ReadByte()
+	err = nil
+	if err == nil {
+		r.UnreadByte() // want "the error of r.UnreadByte is dropped"
+		return nil
+	}
+	return err
+}
+
+func unreadAfterCheck(r io.RuneScanner) error {
+	if ch, _, err := r.ReadRune(); nil == err && ch != 'x' {
+		r.UnreadRune()
+		return nil
+	}
+	return nil
+}
+
+var headerEnd = []byte("\r\n")
+
+func discardNamedMatch(r *bufio.Reader) error {
+	buf, err := r.Peek(2)
+	if bytes.Equal(buf, headerEnd) {
+		r.Discard(2)
+		return nil
+	}
+	return err
+}
+
+var variableEnd = []byte("\r\n")
+
+func discardMutablePattern(r *bufio.Reader) error {
+	variableEnd = []byte("x")
+	buf, err := r.Peek(2)
+	if bytes.Equal(buf, variableEnd) {
+		r.Discard(2) // want "the error of r.Discard is dropped"
+		return nil
+	}
+	return err
+}

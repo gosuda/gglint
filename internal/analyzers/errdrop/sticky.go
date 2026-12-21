@@ -112,6 +112,12 @@ func returnIsRecvField(info *types.Info, e ast.Expr, recv *types.Var, field *str
 	if !ok || info.Uses[id] != recv {
 		return false
 	}
+	// A value receiver can retain an error through an embedded pointer,
+	// but a direct field on the receiver copy dies with the call.
+	selected := info.Selections[sel]
+	if selected == nil || selected.Kind() != types.FieldVal || !selected.Indirect() {
+		return false
+	}
 	if *field == "" {
 		*field = sel.Sel.Name
 	}
