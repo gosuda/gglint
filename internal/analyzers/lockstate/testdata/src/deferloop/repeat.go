@@ -1,0 +1,52 @@
+package deferloop
+
+import "sync"
+
+func oneIteration() {
+	var mu sync.Mutex
+	for range 1 {
+		mu.Lock()
+		defer mu.Unlock()
+	}
+}
+
+func outerRepeats() {
+	var mu sync.Mutex
+	for range 2 {
+		for range 1 {
+			mu.Lock()
+			defer mu.Unlock() // want "the deferred unlock runs at function exit"
+		}
+	}
+}
+
+type lockFields struct {
+	mu, other *sync.Mutex
+}
+
+func replacedField() {
+	var s lockFields
+	for range 2 {
+		s.mu = new(sync.Mutex)
+		s.mu.Lock()
+		defer s.mu.Unlock()
+	}
+}
+
+func replacedAncestor() {
+	var s struct{ locks lockFields }
+	for range 2 {
+		s.locks = lockFields{mu: new(sync.Mutex)}
+		s.locks.mu.Lock()
+		defer s.locks.mu.Unlock()
+	}
+}
+
+func replacedSibling() {
+	s := lockFields{mu: new(sync.Mutex)}
+	for range 2 {
+		s.other = new(sync.Mutex)
+		s.mu.Lock()
+		defer s.mu.Unlock() // want "the deferred unlock runs at function exit"
+	}
+}

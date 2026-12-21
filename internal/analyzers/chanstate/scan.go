@@ -342,15 +342,8 @@ func keyMatches(info *types.Info, e ast.Expr, k flow.Key) bool {
 }
 
 func markGroupSpawn(info *types.Info, call *ast.CallExpr, out map[*ast.FuncLit]bool) {
-	callee := typeutil.StaticCallee(info, call)
-	if callee == nil || len(call.Args) == 0 {
-		return
-	}
-	switch callee.FullName() {
-	case "(*sync.WaitGroup).Go", "(*golang.org/x/sync/errgroup.Group).Go", "(*golang.org/x/sync/errgroup.Group).TryGo":
-		if lit, ok := ast.Unparen(call.Args[0]).(*ast.FuncLit); ok {
-			out[lit] = true
-		}
+	if sp, ok := flow.GroupSpawn(info, call); ok && sp.Body != nil {
+		out[sp.Body] = true
 	}
 }
 

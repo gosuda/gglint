@@ -557,14 +557,18 @@ func (m *mapScope) reportableMapWrite(s flow.Spawn, a varAccess, spawns []flow.S
 	if !outside && !m.parentMapOp(a) {
 		return false
 	}
-	return (outside && s.InLoop && m.litUnguarded(s, a)) || m.hasOther(s, a, spawns)
+	if outside && s.InLoop && m.litUnguarded(s, a) {
+		return true
+	}
+	return m.hasOther(s, a, spawns)
 }
 
 func (m *mapScope) litUnguarded(s flow.Spawn, a varAccess) bool {
-	if len(m.litHeld(s.Body, a.stmt)) > 0 {
+	body := flow.RepeatedBody(m.pass.TypesInfo, m.loops, s.Site, a.key.Root)
+	if body == nil || sharedGuard(m.pass.TypesInfo, body, m.litHeld(s.Body, a.stmt)) {
 		return false
 	}
-	return len(semaphoreKeys(m.pass, s, a.stmt.Pos())) == 0
+	return !sharedGuard(m.pass.TypesInfo, body, semaphoreKeys(m.pass, s, a.stmt.Pos()))
 }
 
 func (m *mapScope) parentMapOp(a varAccess) bool {
@@ -664,7 +668,7 @@ func runFanout(pass *analysis.Pass) (any, error) {
 }
 
 type fanoutCtx struct {
-	loops    []loopNest
+	loops    []flow.Loop
 	buffered map[flow.Key]bool
 	locks    map[*ast.FuncLit]*holder
 }
@@ -678,7 +682,7 @@ func checkFanout(pass *analysis.Pass, fn ast.Node) {
 	if !hasFanoutSpawn(spawns) {
 		return
 	}
-	ctx := fanoutCtx{loops: collectLoops(fn), buffered: bufferedChanKeys(pass, fn), locks: map[*ast.FuncLit]*holder{}}
+	ctx := fanoutCtx{loops: flow.Loops(fn), buffered: bufferedChanKeys(pass, fn), locks: map[*ast.FuncLit]*holder{}}
 	for _, s := range spawns {
 		if !fanoutUsable(fn, info, s) {
 			continue
@@ -728,10 +732,11 @@ func fanoutVarReportable(pass *analysis.Pass, ctx fanoutCtx, s flow.Spawn, a var
 	if !ok || !outsideLit(v, s.Body) || isSyncType(v.Type()) || !declaredOutsideLoop(pass.TypesInfo, ctx.loops, v, s.Site) {
 		return false
 	}
-	if len(fanoutHeld(pass, ctx, s.Body, lockNodeFor(a))) != 0 {
+	body := flow.RepeatedBody(pass.TypesInfo, ctx.loops, s.Site, v)
+	if body == nil || sharedGuard(pass.TypesInfo, body, fanoutHeld(pass, ctx, s.Body, lockNodeFor(a))) {
 		return false
 	}
-	return !fanoutOrdered(pass, s, a.stmt.Pos(), ctx.buffered)
+	return !fanoutOrdered(pass, s, a.stmt.Pos(), ctx.buffered, body)
 }
 
 func runShared(pass *analysis.Pass) (any, error) {

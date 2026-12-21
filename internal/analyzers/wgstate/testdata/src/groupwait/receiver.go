@@ -1,0 +1,47 @@
+package groupwait
+
+import "golang.org/x/sync/errgroup"
+
+func explicitGo() error {
+	var g errgroup.Group
+	(*errgroup.Group).Go(&g, func() error {
+		return g.Wait() // want "so it waits for itself"
+	})
+	return g.Wait()
+}
+
+func explicitTryGo() {
+	var g errgroup.Group
+	(*errgroup.Group).TryGo(&g, func() error {
+		return (*errgroup.Group).Wait(&g) // want "so it waits for itself"
+	})
+}
+
+func rebound() error {
+	var a, b errgroup.Group
+	p := &a
+	p.Go(func() error {
+		p = &b
+		return p.Wait()
+	})
+	return a.Wait()
+}
+
+func updatedSibling(stop bool) error {
+	var g, other errgroup.Group
+	s := struct{ first, next *errgroup.Group }{&g, nil}
+	s.first.Go(func() error {
+		s.next = &other
+		if stop {
+			s.first = &other
+			return s.first.Wait()
+		}
+		return s.first.Wait() // want "so it waits for itself"
+	})
+	return g.Wait()
+}
+
+func explicitNamed() {
+	var g errgroup.Group
+	(*errgroup.Group).Go(&g, work)
+}

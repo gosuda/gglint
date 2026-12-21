@@ -23,55 +23,18 @@ func checkDeferloop(pass *analysis.Pass, fn ast.Node) {
 	if g == nil {
 		return
 	}
-	checkLoopList(pass, g, loopBodies(fn))
-}
 
-type loopScope struct {
-	loop ast.Node
-	list []ast.Stmt
-}
-
-func loopBodies(fn ast.Node) []loopScope {
-	var fnLit *ast.FuncLit
-	if l, ok := fn.(*ast.FuncLit); ok {
-		fnLit = l
-	}
-	var out []loopScope
-	ast.Inspect(fn, func(n ast.Node) bool {
-		if l, ok := n.(*ast.FuncLit); ok && l != fnLit {
-			return false
-		}
-		if f, ok := n.(*ast.ForStmt); ok {
-			out = append(out, loopScope{loop: n, list: f.Body.List})
-		}
-		if r, ok := n.(*ast.RangeStmt); ok {
-			out = append(out, loopScope{loop: n, list: r.Body.List})
-		}
-		return true
-	})
-	return out
-}
-
-func checkLoopList(pass *analysis.Pass, g *flow.Graph, scopes []loopScope) {
-	for _, sc := range scopes {
-		if len(sc.list) == 0 {
-			continue
-		}
-		memo := map[flow.Key]loopFacts{}
-		for i, st := range sc.list {
-			checkLoopDefer(pass, g, sc, i, st, memo)
+	loops := flow.Loops(fn)
+	for _, loop := range loops {
+		memo := map[flow.Key]bool{}
+		for i := range loop.Body.List {
+			checkLoopDefer(pass, g, loops, loop, i, memo)
 		}
 	}
 }
 
-type loopFacts struct {
-	inLoop     bool
-	reassigned bool
-	unlocks    bool
-}
-
-func checkLoopDefer(pass *analysis.Pass, g *flow.Graph, sc loopScope, i int, st ast.Stmt, memo map[flow.Key]loopFacts) {
-	ds, ok := st.(*ast.DeferStmt)
+func checkLoopDefer(pass *analysis.Pass, g *flow.Graph, loops []flow.Loop, loop flow.Loop, i int, memo map[flow.Key]bool) {
+	ds, ok := loop.Body.List[i].(*ast.DeferStmt)
 	if !ok {
 		return
 	}
@@ -83,105 +46,33 @@ func checkLoopDefer(pass *analysis.Pass, g *flow.Graph, sc loopScope, i int, st 
 	if want == "" {
 		return
 	}
-	lockStmt, ok := loopLockStmt(pass, sc.list, i, dk, want)
+	lockStmt, ok := loopLockStmt(pass, loop.Body.List, i, dk, want)
 	if !ok {
 		return
 	}
 	if !g.Reaches(ds, lockStmt, nil) {
 		return
 	}
-	if loopSuppressed(pass, dk, sc, memo) {
+	skip, known := memo[dk]
+	if !known {
+		body := flow.RepeatedBody(pass.TypesInfo, loops, ds, dk.Root)
+		skip = body == nil || receiverReplaced(pass.TypesInfo, body, loop.Stmt, dk) ||
+			loopUnlocks(pass, loop.Body.List, dk)
+		memo[dk] = skip
+	}
+	if skip {
 		return
 	}
 	recv := recvText(pass.TypesInfo, ds.Call)
 	pass.Reportf(ds.Call.Pos(), "the deferred unlock runs at function exit, so the second iteration locks %s while it is held: unlock at the end of each iteration", recv)
 }
 
-func loopSuppressed(pass *analysis.Pass, dk flow.Key, sc loopScope, memo map[flow.Key]loopFacts) bool {
-	f, ok := memo[dk]
-	if !ok {
-		f = loopFacts{
-			inLoop:     rootInLoop(pass.TypesInfo, dk, sc),
-			reassigned: rootReassigned(pass.TypesInfo, dk, sc),
-			unlocks:    loopUnlocks(pass, sc.list, dk),
-		}
-		memo[dk] = f
-	}
-	return f.inLoop || f.reassigned || f.unlocks
-}
-
-func rootInLoop(info *types.Info, key flow.Key, sc loopScope) bool {
-	pos := key.Root.Pos()
-	if pos.IsValid() {
-		for _, st := range sc.list {
-			if pos >= st.Pos() && pos <= st.End() {
-				return true
-			}
-		}
-	}
-	return headerDeclares(info, sc.loop, key)
-}
-
-func rootReassigned(info *types.Info, key flow.Key, sc loopScope) bool {
-	for _, st := range sc.list {
-		if stmtAssignsRoot(info, st, key) {
-			return true
-		}
-	}
-	if fs, ok := sc.loop.(*ast.ForStmt); ok && fs.Post != nil {
-		if stmtAssignsRoot(info, fs.Post, key) {
-			return true
-		}
-	}
-	return false
-}
-
-func stmtAssignsRoot(info *types.Info, st ast.Node, key flow.Key) bool {
-	assigned := false
-	ast.Inspect(st, func(n ast.Node) bool {
-		if assigned {
-			return false
-		}
-		if assignStmtAssignsRoot(info, n, key) {
-			assigned = true
-			return false
-		}
-		if incDecAssignsRoot(info, n, key) {
-			assigned = true
-			return false
-		}
+func receiverReplaced(info *types.Info, body *ast.BlockStmt, loop ast.Stmt, key flow.Key) bool {
+	if headerDeclares(info, loop, key) || reassignsRoot(info, body, key) {
 		return true
-	})
-	return assigned
-}
-
-func assignStmtAssignsRoot(info *types.Info, n ast.Node, key flow.Key) bool {
-	as, ok := n.(*ast.AssignStmt)
-	if !ok {
-		return false
 	}
-	for _, lhs := range as.Lhs {
-		if identIsRoot(info, lhs, key) {
-			return true
-		}
-	}
-	return false
-}
-
-func incDecAssignsRoot(info *types.Info, n ast.Node, key flow.Key) bool {
-	inc, ok := n.(*ast.IncDecStmt)
-	if !ok {
-		return false
-	}
-	return identIsRoot(info, inc.X, key)
-}
-
-func identIsRoot(info *types.Info, e ast.Expr, key flow.Key) bool {
-	id, ok := ast.Unparen(e).(*ast.Ident)
-	if !ok || id.Name == "_" {
-		return false
-	}
-	return info.Defs[id] == key.Root || info.Uses[id] == key.Root
+	f, ok := loop.(*ast.ForStmt)
+	return ok && f.Post != nil && reassignsRoot(info, f.Post, key)
 }
 
 func headerDeclares(info *types.Info, loop ast.Node, key flow.Key) bool {
@@ -304,61 +195,37 @@ func checkTrylock(pass *analysis.Pass, fn ast.Node) {
 		}
 		switch n := n.(type) {
 		case *ast.ExprStmt:
-			checkTryExpr(pass, n)
+			checkTryExpr(pass, n.X)
 		case *ast.AssignStmt:
-			checkTryAssign(pass, n)
+			checkTryBindings(pass, n.Lhs, n.Rhs)
+		case *ast.ValueSpec:
+			checkTryBindings(pass, identExprs(n.Names), n.Values)
 		case *ast.DeferStmt:
-			checkTryDefer(pass, n)
+			checkTryExpr(pass, n.Call)
 		case *ast.GoStmt:
-			checkTryGo(pass, n)
+			checkTryExpr(pass, n.Call)
 		}
 		return true
 	})
 }
 
-func checkTryExpr(pass *analysis.Pass, es *ast.ExprStmt) {
-	call, m, recv, ok := tryCall(pass.TypesInfo, es.X)
+func checkTryExpr(pass *analysis.Pass, expr ast.Expr) {
+	call, m, recv, ok := tryCall(pass.TypesInfo, expr)
 	if !ok {
 		return
 	}
 	pass.Reportf(call.Pos(), "the result of %s.%s is dropped, so the code below runs whether or not the lock was taken: branch on the result, or call %s.%s", recv, m, recv, lockForTry(m))
 }
 
-func checkTryAssign(pass *analysis.Pass, as *ast.AssignStmt) {
-	if len(as.Rhs) != 1 || !allBlank(as.Lhs) {
+func checkTryBindings(pass *analysis.Pass, lhs, rhs []ast.Expr) {
+	if len(lhs) != len(rhs) {
 		return
 	}
-	call, m, recv, ok := tryCall(pass.TypesInfo, as.Rhs[0])
-	if !ok {
-		return
-	}
-	pass.Reportf(call.Pos(), "the result of %s.%s is dropped, so the code below runs whether or not the lock was taken: branch on the result, or call %s.%s", recv, m, recv, lockForTry(m))
-}
-
-func checkTryDefer(pass *analysis.Pass, ds *ast.DeferStmt) {
-	call, m, recv, ok := tryCall(pass.TypesInfo, ds.Call)
-	if !ok {
-		return
-	}
-	pass.Reportf(call.Pos(), "the result of %s.%s is dropped, so the code below runs whether or not the lock was taken: branch on the result, or call %s.%s", recv, m, recv, lockForTry(m))
-}
-
-func checkTryGo(pass *analysis.Pass, gs *ast.GoStmt) {
-	call, m, recv, ok := tryCall(pass.TypesInfo, gs.Call)
-	if !ok {
-		return
-	}
-	pass.Reportf(call.Pos(), "the result of %s.%s is dropped, so the code below runs whether or not the lock was taken: branch on the result, or call %s.%s", recv, m, recv, lockForTry(m))
-}
-
-func allBlank(lhs []ast.Expr) bool {
-	for _, e := range lhs {
-		id, ok := ast.Unparen(e).(*ast.Ident)
-		if !ok || id.Name != "_" {
-			return false
+	for i, dest := range lhs {
+		if id, ok := ast.Unparen(dest).(*ast.Ident); ok && id.Name == "_" {
+			checkTryExpr(pass, rhs[i])
 		}
 	}
-	return len(lhs) > 0
 }
 
 func tryCall(info *types.Info, e ast.Expr) (call *ast.CallExpr, method, recv string, ok bool) {

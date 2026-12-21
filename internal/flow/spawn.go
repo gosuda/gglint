@@ -162,24 +162,26 @@ func (w *spawnWalker) scanDecl(s *ast.DeclStmt, inLoop bool) {
 }
 
 func (w *spawnWalker) check(call *ast.CallExpr, inLoop bool) {
-	callee := typeutil.StaticCallee(w.info, call)
-	if callee == nil {
-		return
+	if sp, ok := GroupSpawn(w.info, call); ok {
+		sp.InLoop = inLoop
+		w.out = append(w.out, sp)
 	}
-	var key Key
+}
+
+// GroupSpawn recognizes group methods called through a selector or a method
+// expression. Each takes a single callback after any explicit receiver.
+func GroupSpawn(info *types.Info, call *ast.CallExpr) (Spawn, bool) {
+	callee := typeutil.StaticCallee(info, call)
+	if callee == nil || len(call.Args) == 0 {
+		return Spawn{}, false
+	}
 	switch callee.FullName() {
 	case "(*sync.WaitGroup).Go", "(*golang.org/x/sync/errgroup.Group).Go", "(*golang.org/x/sync/errgroup.Group).TryGo":
-		key, _ = MethodKey(w.info, call)
-	default:
-		return
+		key, _ := MethodKey(info, call)
+		body, _ := ast.Unparen(call.Args[len(call.Args)-1]).(*ast.FuncLit)
+		return Spawn{Site: call, Body: body, Group: key}, true
 	}
-	var body *ast.FuncLit
-	if len(call.Args) > 0 {
-		if lit, ok := ast.Unparen(call.Args[0]).(*ast.FuncLit); ok {
-			body = lit
-		}
-	}
-	w.out = append(w.out, Spawn{Site: call, Body: body, InLoop: inLoop, Group: key})
+	return Spawn{}, false
 }
 
 func (w *spawnWalker) addGo(s *ast.GoStmt, inLoop bool) {

@@ -355,10 +355,6 @@ func (f *fnFacts) mentions(n ast.Node, root types.Object) bool {
 }
 
 func reassignsRoot(info *types.Info, n ast.Node, key flow.Key) bool {
-	v, ok := key.Root.(*types.Var)
-	if !ok {
-		return false
-	}
 	hit := false
 	ast.Inspect(n, func(x ast.Node) bool {
 		if hit {
@@ -367,47 +363,13 @@ func reassignsRoot(info *types.Info, n ast.Node, key flow.Key) bool {
 		if _, ok := x.(*ast.FuncLit); ok {
 			return false
 		}
-		if invalidatesKey(info, x, key, v) {
+		if flow.Assigns(info, x, key) {
 			hit = true
 			return false
 		}
 		return true
 	})
 	return hit
-}
-
-func invalidatesKey(info *types.Info, x ast.Node, key flow.Key, v *types.Var) bool {
-	as, ok := x.(*ast.AssignStmt)
-	if !ok {
-		return false
-	}
-	return assignInvalidates(info, as, key, v)
-}
-
-func assignInvalidates(info *types.Info, as *ast.AssignStmt, key flow.Key, v *types.Var) bool {
-	for _, lhs := range as.Lhs {
-		if targetInvalidates(info, lhs, key, v) {
-			return true
-		}
-	}
-	return false
-}
-
-func targetInvalidates(info *types.Info, e ast.Expr, key flow.Key, v *types.Var) bool {
-	if id, ok := ast.Unparen(e).(*ast.Ident); ok && id.Name != "_" && info.Uses[id] == v {
-		return true
-	}
-	k, ok := flow.KeyOf(info, e)
-	if !ok || k.Root != key.Root {
-		return false
-	}
-	if k.Path == key.Path {
-		return true
-	}
-	if k.Path == "" {
-		return true
-	}
-	return prefixPath(key.Path, k.Path)
 }
 
 func addrInExpr(info *types.Info, e ast.Expr, key flow.Key) bool {
