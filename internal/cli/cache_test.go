@@ -13,9 +13,9 @@ import (
 
 func TestRepairResolvedConfig(t *testing.T) {
 	cache := t.TempDir()
-	for _, key := range []string{"HOME", "XDG_CACHE_HOME", "LocalAppData"} {
-		t.Setenv(key, cache)
-	}
+	t.Setenv("HOME", cache)
+	t.Setenv("XDG_CACHE_HOME", cache)
+	t.Setenv("LocalAppData", cache)
 	cfg := config.Config{Mode: config.Strict, Tests: true}
 	path, err := writeResolvedConfig(cfg)
 	if err != nil {
