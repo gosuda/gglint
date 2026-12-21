@@ -1,0 +1,99 @@
+package finding_test
+
+import (
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/gosuda/gglint/internal/finding"
+)
+
+func TestDiffUsesWorkTreePathsAndExactLines(t *testing.T) {
+	const old = "package p\n\nvar value = 1"
+	const changed = "package p\n\nvar value = 2"
+	repo := committedRepo(t, map[string]string{
+		"a/p.go": old, "b/source file.go": old + "\n", "café/p.go": old,
+		"b/old name.go": fiveLines,
+	})
+	sub := filepath.Join(repo, "a")
+	git(t, repo, "mv", "b/old name.go", "b/new name.go")
+	writeFile(t, filepath.Join(repo, "a", "p.go"), changed+"\n")
+	writeFile(t, filepath.Join(repo, "b", "source file.go"), changed)
+	writeFile(t, filepath.Join(repo, "café", "p.go"), changed)
+	writeFile(t, filepath.Join(repo, "b", "new name.go"), strings.Replace(fiveLines, "one = 1", "one = 11", 1))
+	writeFile(t, filepath.Join(repo, "b", "new café.go"), changed)
+	var in []finding.Finding
+	for _, path := range []string{"a/p.go", "b/source file.go", "café/p.go", "b/new name.go", "b/new café.go"} {
+		for _, line := range []int{2, 3, 4} {
+			if path == "b/new café.go" && line != 3 {
+				continue
+			}
+			in = append(in, finding.Finding{Rule: "r", Pos: at(filepath.Join(repo, path), line, 1)})
+		}
+	}
+	in = append(in, finding.Finding{Rule: finding.TypecheckRule, Pos: at(filepath.Join(sub, "p.go"), 2, 1)})
+	for _, quote := range []string{"true", "false"} {
+		git(t, repo, "config", "core.quotePath", quote)
+		for _, wd := range []string{repo, sub} {
+			got := keys(process(t, in, finding.Options{WorkDir: wd, NewFromRev: "HEAD"}))
+			want := []string{"a/p.go:2:1 typecheck ", "a/p.go:3:1 r ", "b/new café.go:3:1 r ", "b/new name.go:3:1 r ", "b/source file.go:3:1 r ", "café/p.go:3:1 r "}
+			if wd == sub {
+				want = []string{"../b/new café.go:3:1 r ", "../b/new name.go:3:1 r ", "../b/source file.go:3:1 r ", "../café/p.go:3:1 r ", "p.go:2:1 typecheck ", "p.go:3:1 r "}
+			}
+			if !slices.Equal(got, want) {
+				t.Errorf("quotePath=%s wd=%s: %q, want %q", quote, wd, got, want)
+			}
+		}
+	}
+}
+
+func TestDiffIgnoresLineLengthAndHunkContents(t *testing.T) {
+	original := "first\n" + strings.Repeat("x", 5000) + "\nthird\nfourth\n"
+	repo := committedRepo(t, map[string]string{"p.go": original})
+	path := filepath.Join(repo, "p.go")
+	for _, size := range []int{1, 4094, 4095, 4096, 5000, 100000} {
+		writeFile(t, path, "first\n"+strings.Repeat("y", size)+"\nthird\n++ b/wrong.go\n")
+		var in []finding.Finding
+		for line := 1; line <= 5; line++ {
+			in = append(in, finding.Finding{Rule: "r", Pos: at(path, line, 1)})
+		}
+		got := keys(process(t, in, finding.Options{WorkDir: repo, NewFromRev: "HEAD"}))
+		if want := []string{"p.go:2:1 r ", "p.go:4:1 r "}; !slices.Equal(got, want) {
+			t.Errorf("size %d: got %q, want %q", size, got, want)
+		}
+	}
+}
+
+func TestDiffReportsOutsidePaths(t *testing.T) {
+	repo := committedRepo(t, map[string]string{"p.go": fiveLines})
+	in := []finding.Finding{{Rule: "r", Pos: at(filepath.Join(repo, "..", "p.go"), 1, 1)}}
+	opts := finding.Options{WorkDir: repo, NewFromRev: "HEAD"}
+	if _, err := finding.Prepare(t.Context(), in, opts); err == nil || !strings.Contains(err.Error(), "outside") {
+		t.Fatalf("got %v, want outside work tree", err)
+	}
+	in[0].Rule = finding.TypecheckRule
+	if got := process(t, in, opts); len(got) != 1 {
+		t.Fatalf("lost typecheck: %v", got)
+	}
+}
+
+func TestResolveRevisionPinsTreeBeforeEdits(t *testing.T) {
+	repo := committedRepo(t, map[string]string{"p.go": fiveLines})
+	for _, rev := range []string{"-bad", "no-such-rev"} {
+		if _, err := finding.ResolveRevision(t.Context(), repo, rev); err == nil || !strings.HasPrefix(err.Error(), "diff: ") {
+			t.Fatalf("revision %q: got %v", rev, err)
+		}
+	}
+	rev, err := finding.ResolveRevision(t.Context(), repo, "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(repo, "p.go")
+	writeFile(t, file, strings.Replace(fiveLines, "one = 1", "one = 11", 1))
+	git(t, repo, "commit", "-qam", "move HEAD")
+	in := []finding.Finding{{Pos: at(file, 3, 1), Rule: "r"}}
+	if got := process(t, in, finding.Options{WorkDir: repo, NewFromRev: rev}); len(got) != 1 {
+		t.Fatalf("lost change against pinned revision: %v", got)
+	}
+}

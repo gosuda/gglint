@@ -3,13 +3,9 @@ package finding
 import (
 	"cmp"
 	"context"
-	"errors"
-	"fmt"
 	"path/filepath"
 	"slices"
 	"strings"
-
-	"github.com/golangci/revgrep"
 )
 
 const TypecheckRule = "typecheck"
@@ -33,9 +29,10 @@ type Finding struct {
 }
 
 type Options struct {
-	WorkDir    string
-	Tests      bool
-	NewFromRev string
+	WorkDir           string
+	Tests             bool
+	NewFromRev        string
+	AnalyzersFiltered bool // The vettool has already checked physical file eligibility.
 }
 
 func (f Finding) Token() string {
@@ -49,18 +46,18 @@ func Prepare(ctx context.Context, fs []Finding, opts Options) ([]Finding, error)
 	kept := make([]Finding, 0, len(fs))
 	for _, f := range fs {
 		f = printed(f, opts.WorkDir)
-		if opts.Tests || !strings.HasSuffix(f.Pos.Path, "_test.go") {
+		if opts.Tests || (opts.AnalyzersFiltered && f.Rule != TypecheckRule) || !strings.HasSuffix(f.Pos.Path, "_test.go") {
 			kept = append(kept, f)
 		}
 	}
 	if opts.NewFromRev != "" {
 		var err error
-		if kept, err = changedSince(ctx, kept, opts.NewFromRev); err != nil {
+		if kept, err = changedSince(ctx, kept, opts.WorkDir, opts.NewFromRev); err != nil {
 			return nil, err
 		}
 	}
 	slices.SortStableFunc(kept, compare)
-	return slices.CompactFunc(kept, func(a, b Finding) bool { return compare(a, b) == 0 }), nil
+	return mergeVariants(kept), nil
 }
 
 func printed(f Finding, workDir string) Finding {
@@ -85,23 +82,6 @@ func printedPosition(p Position, workDir string) Position {
 	return p
 }
 
-func changedSince(ctx context.Context, fs []Finding, rev string) ([]Finding, error) {
-	if strings.HasPrefix(rev, "-") {
-		return nil, errors.New("diff: revision must not start with '-'")
-	}
-	checker := &revgrep.Checker{RevisionFrom: rev}
-	if err := checker.Prepare(ctx); err != nil {
-		return nil, fmt.Errorf("diff: %w", err)
-	}
-	return slices.DeleteFunc(fs, func(f Finding) bool {
-		if f.Rule == TypecheckRule {
-			return false
-		}
-		_, isNew := checker.IsNew(f.Pos.Path, f.Pos.Line)
-		return !isNew
-	}), nil
-}
-
 func compare(a, b Finding) int {
 	return cmp.Or(
 		strings.Compare(a.Pos.Path, b.Pos.Path),
@@ -110,4 +90,48 @@ func compare(a, b Finding) int {
 		strings.Compare(a.Token(), b.Token()),
 		strings.Compare(a.Message, b.Message),
 	)
+}
+
+// Equal keys can come from different package variants. Merge display
+// metadata only. Fix messages never represent a new set of edits.
+func mergeVariants(sorted []Finding) []Finding {
+	out := sorted[:0]
+	for len(sorted) > 0 {
+		end := 1
+		for end < len(sorted) && compare(sorted[0], sorted[end]) == 0 {
+			end++
+		}
+		f := sorted[0]
+		if end > 1 {
+			f = mergeDetails(sorted[:end])
+		}
+		out = append(out, f)
+		sorted = sorted[end:]
+	}
+	return out
+}
+
+func mergeDetails(group []Finding) Finding {
+	f := group[0]
+	f.Fixes = slices.Clone(f.Fixes)
+	for _, other := range group[1:] {
+		f.Fixable = f.Fixable || other.Fixable
+		f.Fixes = append(f.Fixes, other.Fixes...)
+		f.Related = append(f.Related, other.Related...)
+		// Break ties on conflicting spans by path, then by the furthest end.
+		if comparePosition(f.End, other.End) < 0 {
+			f.End = other.End
+		}
+	}
+	slices.Sort(f.Fixes)
+	f.Fixes = slices.Compact(f.Fixes)
+	slices.SortFunc(f.Related, func(a, b Related) int {
+		return cmp.Or(comparePosition(a.Position, b.Position), strings.Compare(a.Message, b.Message))
+	})
+	f.Related = slices.Compact(f.Related)
+	return f
+}
+
+func comparePosition(a, b Position) int {
+	return cmp.Or(strings.Compare(a.Path, b.Path), cmp.Compare(a.Line, b.Line), cmp.Compare(a.Column, b.Column))
 }

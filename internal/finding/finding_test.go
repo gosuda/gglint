@@ -323,3 +323,38 @@ func TestPrepareNewFromRevOptionLikeRevisionNeverReachesGit(t *testing.T) {
 		}
 	}
 }
+
+func TestPrepareCombinesDetailsAcrossVariants(t *testing.T) {
+	t.Parallel()
+	base := finding.Finding{Rule: "r", Pos: at("p.go", 2, 0)}
+	a, b := base, base
+	a.Pos.Column = 1
+	a.Fixable = true
+	a.Fixes = []string{"z", "a"}
+	a.End = at("p.go", 2, 5)
+	r := finding.Related{Position: at("a.go", 2, 1), Message: "a"}
+	s := finding.Related{Position: at("b.go", 2, 1), Message: "b"}
+	a.Related = []finding.Related{s, r}
+	b.Fixes = []string{"a"}
+	b.Related = []finding.Related{r}
+	b.End = at("p.go", 2, 9)
+	for _, in := range [][]finding.Finding{{a, b, base}, {b, base, a}, {base, a, b}, {base, b, a}, {a, base, b}, {b, a, base}} {
+		got := process(t, in, finding.Options{})
+		if len(got) != 1 || !got[0].Fixable || got[0].End != b.End || !slices.Equal(got[0].Fixes, []string{"a", "z"}) || !slices.Equal(got[0].Related, []finding.Related{r, s}) {
+			t.Fatalf("unexpected metadata: %+v", got)
+		}
+		if a.Fixes[0] != "z" || a.Related[0] != s {
+			t.Fatal("input mutated")
+		}
+	}
+}
+
+func TestPhysicalTestFilterKeepsRemappedAnalyzerFindings(t *testing.T) {
+	t.Parallel()
+	pos := at("virtual_test.go", 100, 1)
+	in := []finding.Finding{{Rule: "printf", Pos: pos}, {Rule: finding.TypecheckRule, Pos: pos}}
+	got := process(t, in, finding.Options{AnalyzersFiltered: true})
+	if len(got) != 1 || got[0].Rule != "printf" || got[0].Pos != pos {
+		t.Fatalf("unexpected remapped findings: %v", got)
+	}
+}
