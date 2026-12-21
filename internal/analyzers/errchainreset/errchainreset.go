@@ -61,6 +61,10 @@ type directive struct {
 	off, end int
 }
 
+func (d directive) canWrap() bool {
+	return d.verb == 's' || d.verb == 'v'
+}
+
 type fault struct {
 	arg     int
 	verb    *directive
@@ -195,7 +199,7 @@ func (c chainCall) fixEdits(spec string, verbs []directive, faults []fault) ([]a
 
 func (c chainCall) fixTargets(verbs []directive, f fault) ([]directive, ast.Expr, bool) {
 	if f.verb != nil {
-		return []directive{*f.verb}, nil, f.verb.verb == 's' || f.verb.verb == 'v'
+		return []directive{*f.verb}, nil, f.verb.canWrap()
 	}
 	sel, ok := f.errCall.Fun.(*ast.SelectorExpr)
 	if !ok || ast.Unparen(c.call.Args[f.arg]) != ast.Expr(f.errCall) {
@@ -208,7 +212,7 @@ func (c chainCall) fixTargets(verbs []directive, f fault) ([]directive, ast.Expr
 		if v.arg+1 != f.arg {
 			continue
 		}
-		if (v.verb != 's' && v.verb != 'v') || strings.Contains(v.text, "#") {
+		if !v.canWrap() || strings.Contains(v.text, "#") {
 			return nil, nil, false
 		}
 		uses = append(uses, v)
