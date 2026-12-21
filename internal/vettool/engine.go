@@ -373,10 +373,8 @@ func (e *engine) stateOnce(pass *analysis.Pass, file *ast.File) func() *fileStat
 // analyzer can publish a diagnostic or a suggested edit for this unit.
 func (e *engine) checkSources(pass *analysis.Pass) error {
 	for _, file := range pass.Files {
-		if len(file.Comments) != 0 {
-			if err := e.stateOf(pass, file).err; err != nil {
-				return err
-			}
+		if err := e.stateOf(pass, file).err; err != nil {
+			return err
 		}
 	}
 	return nil
@@ -384,7 +382,7 @@ func (e *engine) checkSources(pass *analysis.Pass) error {
 
 func (e *engine) scan(pass *analysis.Pass, file *ast.File) *fileState {
 	state := &fileState{generated: ast.IsGenerated(file)}
-	if state.generated || len(file.Comments) == 0 {
+	if state.generated {
 		return state
 	}
 	tf := pass.Fset.File(file.FileStart)

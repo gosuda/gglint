@@ -5,6 +5,7 @@ import (
 	"cmp"
 	"fmt"
 	"go/ast"
+	"go/scanner"
 	"go/token"
 	"math"
 	"slices"
@@ -89,7 +90,38 @@ func collectDirectives(fset *token.FileSet, file *ast.File, src []byte) ([]*dire
 			out = append(out, &d)
 		}
 	}
+	if !sameDirectivePositions(tf, src, out) {
+		return nil, fmt.Errorf("read directives in %s: directive positions changed since parsing", tf.Name())
+	}
 	return out, nil
+}
+
+// A new directive can replace a comment or whitespace without changing
+// the file size. Scan candidate files so strings and block comments that
+// mention nolint never count as new directives.
+func sameDirectivePositions(tf *token.File, src []byte, want []*directive) bool {
+	if !bytes.Contains(src, []byte("nolint")) && !bytes.Contains(src, []byte{'\r'}) {
+		return len(want) == 0
+	}
+	var s scanner.Scanner
+	current := token.NewFileSet().AddFile(tf.Name(), tf.Base(), len(src))
+	s.Init(current, src, nil, scanner.ScanComments)
+	for {
+		pos, tok, text := s.Scan()
+		if tok == token.EOF {
+			return len(want) == 0
+		}
+		if tok != token.COMMENT {
+			continue
+		}
+		if _, ok := parseDirective(text); !ok {
+			continue
+		}
+		if len(want) == 0 || pos != want[0].slash {
+			return false
+		}
+		want = want[1:]
+	}
 }
 
 func sameDirective(tf *token.File, src []byte, c *ast.Comment) bool {

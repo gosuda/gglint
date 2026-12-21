@@ -72,6 +72,42 @@ func TestReportingSharesDirectiveReadAndFailure(t *testing.T) {
 	}
 }
 
+func TestReportingRejectsNewDirectivesWithUnchangedFileSize(t *testing.T) {
+	t.Parallel()
+	const prefix = "package p\nvar X = 1 "
+	const directive = "//nolint:printf"
+	for _, tc := range []struct {
+		name    string
+		parsed  string
+		current string
+		changed bool
+	}{
+		{"ordinary comment", "//xxxxxx:printf", directive, true},
+		{"no previous comments", strings.Repeat(" ", len(directive)), directive, true},
+		{"block comment", "/* //nolint:printf */", "/* //nolint:printf */", false},
+		{"string literal", "+ len(\"//nolint:printf\")", "+ len(\"//nolint:printf\")", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			e, _ := refusedEngine(t, true)
+			var reports int
+			pass := newPass(t, "/work/a.go", prefix+tc.parsed+"\n", func(analysis.Diagnostic) { reports++ })
+			pass.ReadFile = func(string) ([]byte, error) {
+				return []byte(prefix + tc.current + "\n"), nil
+			}
+			probe := e.analyzers([]rules.Rule{probeRule()}, false)[0]
+			_, err := probe.Run(pass)
+			if tc.changed {
+				if err == nil || !strings.Contains(err.Error(), "/work/a.go") || reports != 0 {
+					t.Fatalf("changed directive: err = %v, reports = %d, want source error and no report", err, reports)
+				}
+			} else if err != nil || reports != 1 {
+				t.Fatalf("unchanged source: err = %v, reports = %d, want one report", err, reports)
+			}
+		})
+	}
+}
+
 func TestFactsOnlySkipsDirectiveReads(t *testing.T) {
 	t.Parallel()
 	e := newTestEngine(t, config.Config{Mode: config.Standard})
