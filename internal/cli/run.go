@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -37,7 +38,7 @@ func parseRunFlags(args []string, stderr io.Writer) (runOptions, error) {
 	fs.StringVar(&opts.format, "format", report.FormatAgent, "agent, text, or json")
 	fs.BoolVar(&opts.fix, "fix", false, "apply admitted fixes, refuse the rest with a message, then report what is left")
 	fs.StringVar(&opts.newFromRev, "new-from-rev", "", "report only findings in lines changed since REV")
-	if err := fs.Parse(args); err != nil {
+	if err := parseOptions(fs, args); err != nil {
 		return runOptions{}, err
 	}
 	opts.patterns = fs.Args()
@@ -48,6 +49,21 @@ func parseRunFlags(args []string, stderr io.Writer) (runOptions, error) {
 		return runOptions{}, fmt.Errorf("unknown format %q (want agent, text, or json)", opts.format)
 	}
 	return opts, nil
+}
+
+// An omitted option requests discovery or defaults. An explicit empty
+// override must fail before the command loads configuration or edits files.
+func parseOptions(fs *flag.FlagSet, args []string) error {
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	var invalid error
+	fs.Visit(func(f *flag.Flag) {
+		if invalid == nil && f.Value.String() == "" {
+			invalid = fmt.Errorf("-%s requires a nonempty value", f.Name)
+		}
+	})
+	return invalid
 }
 
 type session struct {
@@ -218,8 +234,12 @@ func writeResolvedConfig(cfg config.Config) (string, error) {
 	data := cfg.Encode()
 	sum := sha256.Sum256(data)
 	path := filepath.Join(dir, "config-"+hex.EncodeToString(sum[:])+".json")
-	if _, err := os.Stat(path); err == nil {
+	cached, err := os.ReadFile(path)
+	switch {
+	case err == nil && bytes.Equal(cached, data):
 		return path, nil
+	case err != nil && !errors.Is(err, os.ErrNotExist):
+		return "", fmt.Errorf("read resolved config: %w", err)
 	}
 	return path, replaceFile(dir, path, data)
 }

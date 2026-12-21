@@ -41,3 +41,23 @@ func TestCommandsRejectVettoolHandshakeFlags(t *testing.T) {
 		}
 	}
 }
+
+func TestCommandsRejectIgnoredArguments(t *testing.T) {
+	t.Parallel()
+	dir := workspace(t, "")
+	path := filepath.Join(dir, "i", "i.go")
+	before := readFile(t, path)
+	for _, args := range [][]string{
+		{"rules", "stray", "-selected"}, {"version", "-bogus"}, {"rules", "-mode="}, {"rules", "-selected", "-config", ""},
+		{"run", "-fix", "-mode=", "./i"}, {"run", "-fix", "-mode", "", "./i"}, {"run", "-fix", "-config=", "./i"},
+		{"run", "-fix", "-config", "", "./i"}, {"run", "-fix", "-new-from-rev=", "./i"}, {"run", "-fix", "-new-from-rev", "", "./i"},
+	} {
+		got := gglint(t, dir, args...)
+		if got.code != 2 || got.stdout != "" || !strings.Contains(got.stderr, "gglint: ") {
+			t.Errorf("args %q: %+v", args, got)
+		}
+		if readFile(t, path) != before {
+			t.Fatalf("args %q changed source", args)
+		}
+	}
+}
