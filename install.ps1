@@ -64,6 +64,8 @@ function Install-Gglint {
     $work = Join-Path ([IO.Path]::GetTempPath()) ([IO.Path]::GetRandomFileName())
     New-Item -ItemType Directory -Path $work | Out-Null
 
+    $binary = Join-Path $installDir 'gglint.exe'
+    $staged = Join-Path $installDir ('.gglint-' + [Guid]::NewGuid().ToString('N') + '.exe')
     try {
         Write-Host "Downloading gglint $tag for $platform"
         Get-Release "$base/releases/download/$tag/$archive" (Join-Path $work $archive)
@@ -77,19 +79,27 @@ function Install-Gglint {
 
         Expand-Archive -Path (Join-Path $work $archive) -DestinationPath $work
         New-Item -ItemType Directory -Force -Path $installDir | Out-Null
-        $staged = Join-Path $installDir 'gglint.new.exe'
-        Copy-Item -Path (Join-Path $work "$name\gglint.exe") -Destination $staged -Force
-        & $staged version
+        if ([IO.Directory]::Exists($binary)) { throw "$binary is a directory" }
+        [IO.File]::Copy((Join-Path $work "$name\gglint.exe"), $staged)
+        $reported = & $staged version
         if ($LASTEXITCODE -ne 0) {
-            Remove-Item -Force -Path $staged
             throw 'the downloaded binary does not run on this system'
         }
-        Move-Item -Path $staged -Destination (Join-Path $installDir 'gglint.exe') -Force
+        if ($reported -isnot [string] -or $reported -cnotlike "gglint $tag ?*") {
+            throw "binary reports '$reported', want gglint $tag"
+        }
+        Write-Host $reported
+        if ([IO.File]::Exists($binary)) {
+            [IO.File]::Replace($staged, $binary, [NullString]::Value)
+        } else {
+            [IO.File]::Move($staged, $binary)
+        }
+        if (-not [IO.File]::Exists($binary)) { throw "no executable at $binary" }
     } finally {
         Remove-Item -Recurse -Force -Path $work -ErrorAction SilentlyContinue
+        [IO.File]::Delete($staged)
     }
 
-    $binary = Join-Path $installDir 'gglint.exe'
     Write-Host "Installed gglint to $binary"
 
     if (-not $env:GGLINT_NO_MODIFY_PATH) {

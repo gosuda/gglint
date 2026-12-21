@@ -91,6 +91,10 @@ type Result struct {
 // Update installs the latest release over cfg.Exe unless the running version
 // is already at or past it. A build without a semver version always updates.
 func Update(ctx context.Context, cfg Config) (Result, error) {
+	target, err := inspect(cfg.Exe)
+	if err != nil {
+		return Result{}, err
+	}
 	tag, err := latestTag(ctx, cfg)
 	if err != nil {
 		return Result{}, err
@@ -103,7 +107,7 @@ func Update(ctx context.Context, cfg Config) (Result, error) {
 	if err != nil {
 		return res, err
 	}
-	if err := replace(cfg.Exe, bin); err != nil {
+	if err := target.replace(ctx, bin); err != nil {
 		return res, err
 	}
 	res.Updated = true
@@ -125,6 +129,9 @@ func download(ctx context.Context, cfg Config, tag string) ([]byte, error) {
 	}
 	if verr := cfg.verify(ctx, archive, asset, tag); verr != nil {
 		return nil, verr
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 	bin, err := extract(archive)
 	if err != nil {
@@ -247,29 +254,63 @@ func readCapped(r io.Reader) ([]byte, error) {
 	return data, nil
 }
 
-// replace writes bin beside exe and renames it over exe, so a failed update
-// leaves the old binary in place. Windows cannot replace a running executable
-// but can rename it, so the old binary moves aside to exe+".old" first.
-func replace(exe string, bin []byte) error {
-	exe, err := filepath.EvalSymlinks(exe)
+type installation struct {
+	name, path string
+	info       os.FileInfo
+}
+
+func inspect(name string) (installation, error) {
+	path, err := filepath.EvalSymlinks(name)
 	if err != nil {
-		return err
+		return installation{}, err
 	}
-	old, err := os.Stat(exe)
+	// Stat the open handle. On Windows a path-based Stat can fetch the
+	// file ID lazily, after a competing update replaced the file.
+	f, err := os.Open(path)
 	if err != nil {
-		return err
+		return installation{}, err
 	}
-	tmp, err := os.CreateTemp(filepath.Dir(exe), ".gglint-update-*")
+	info, err := f.Stat()
+	if err := errors.Join(err, f.Close()); err != nil {
+		return installation{}, err
+	}
+	return installation{name, path, info}, nil
+}
+
+func (old installation) replace(ctx context.Context, bin []byte) error {
+	tmp, err := os.CreateTemp(filepath.Dir(old.path), ".gglint-update-*")
 	if err != nil {
 		return err
 	}
 	_, werr := tmp.Write(bin)
 	cerr := tmp.Close()
-	if err := errors.Join(werr, cerr, os.Chmod(tmp.Name(), old.Mode().Perm())); err != nil {
+	if err := errors.Join(werr, cerr, os.Chmod(tmp.Name(), old.info.Mode().Perm())); err != nil {
 		return errors.Join(err, os.Remove(tmp.Name()))
 	}
-	if err := swap(tmp.Name(), exe); err != nil {
+	if err := old.commit(ctx, tmp.Name()); err != nil {
 		return errors.Join(err, os.Remove(tmp.Name()))
 	}
 	return nil
+}
+
+// Serialize only the identity check and swap. A competing process may
+// download in parallel, but it cannot commit against a stale snapshot.
+func (old installation) commit(ctx context.Context, next string) error {
+	lock := old.path + ".update.lock"
+	if err := os.Mkdir(lock, 0o700); err != nil {
+		return fmt.Errorf("lock installation: %w", err)
+	}
+	defer os.Remove(lock)
+	current, err := inspect(old.name)
+	if err != nil {
+		return err
+	}
+	if current.path != old.path || !os.SameFile(current.info, old.info) ||
+		current.info.Size() != old.info.Size() || !current.info.ModTime().Equal(old.info.ModTime()) {
+		return fmt.Errorf("%s changed during update", old.name)
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return swap(next, old.path)
 }

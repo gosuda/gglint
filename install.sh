@@ -3,6 +3,7 @@ set -euo pipefail
 
 repository=gosuda/gglint
 work=""
+staged=""
 
 die() {
   printf 'gglint install: %s\n' "$*" >&2
@@ -10,6 +11,7 @@ die() {
 }
 
 cleanup() {
+  [ -z "$staged" ] || rm -f -- "$staged"
   [ -z "$work" ] || rm -rf -- "$work"
 }
 
@@ -86,14 +88,21 @@ verify_checksum() {
 }
 
 install_binary() {
-  local source="$1" dir="$2" staged
-  staged="$dir/.gglint.$$"
+  local source="$1" dir="$2" tag="$3" reported dest="$2/gglint"
+  [ ! -d "$dest" ] || die "$dest is a directory"
+  staged="$(mktemp "$dir/.gglint.XXXXXXXX")"
   install -m 0755 -- "$source" "$staged"
-  if ! "$staged" version; then
-    rm -f -- "$staged"
-    die "the downloaded binary does not run on this system"
-  fi
-  mv -f -- "$staged" "$dir/gglint"
+  reported="$("$staged" version)" || die "the downloaded binary does not run on this system"
+  reported="${reported%$'\r'}"
+  case "$reported" in
+    *$'\n'*) die "unexpected output from gglint version" ;;
+    "gglint $tag "?*) printf '%s\n' "$reported" ;;
+    *) die "binary reports '$reported', want gglint $tag" ;;
+  esac
+  [ ! -d "$dest" ] || die "$dest is a directory"
+  mv -f -- "$staged" "$dest" || die "cannot install $dest"
+  staged=""
+  [ -f "$dest" ] && [ -x "$dest" ] || die "no executable at $dest"
 }
 
 main() {
@@ -118,8 +127,8 @@ main() {
   verify_checksum "$work/$archive"
   tar -xzf "$work/$archive" -C "$work" "$name/gglint"
   mkdir -p -- "$install_dir"
-  install_dir="$(cd -- "$install_dir" && pwd)" || die "cannot use the install directory $install_dir"
-  install_binary "$work/$name/gglint" "$install_dir"
+  install_dir="$(CDPATH= cd -- "$install_dir" && pwd)" || die "cannot use the install directory $install_dir"
+  install_binary "$work/$name/gglint" "$install_dir" "$tag"
 
   printf 'Installed gglint to %s\n' "$install_dir/gglint"
 
