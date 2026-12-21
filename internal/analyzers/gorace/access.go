@@ -564,11 +564,11 @@ func (m *mapScope) reportableMapWrite(s flow.Spawn, a varAccess, spawns []flow.S
 }
 
 func (m *mapScope) litUnguarded(s flow.Spawn, a varAccess) bool {
-	body := flow.RepeatedBody(m.pass.TypesInfo, m.loops, s.Site, a.key.Root)
-	if body == nil || sharedGuard(m.pass.TypesInfo, body, m.litHeld(s.Body, a.stmt)) {
+	outer, _ := flow.RepeatedLoops(m.pass.TypesInfo, m.loops, s.Site, a.key.Root)
+	if outer.Body == nil || sharedGuard(m.pass.TypesInfo, outer.Body, m.litHeld(s.Body, a.stmt)) {
 		return false
 	}
-	return !sharedGuard(m.pass.TypesInfo, body, semaphoreKeys(m.pass, s, a.stmt.Pos()))
+	return !sharedGuard(m.pass.TypesInfo, outer.Body, semaphoreKeys(m.pass, s, a.stmt.Pos()))
 }
 
 func (m *mapScope) parentMapOp(a varAccess) bool {
@@ -732,11 +732,11 @@ func fanoutVarReportable(pass *analysis.Pass, ctx fanoutCtx, s flow.Spawn, a var
 	if !ok || !outsideLit(v, s.Body) || isSyncType(v.Type()) || !declaredOutsideLoop(pass.TypesInfo, ctx.loops, v, s.Site) {
 		return false
 	}
-	body := flow.RepeatedBody(pass.TypesInfo, ctx.loops, s.Site, v)
-	if body == nil || sharedGuard(pass.TypesInfo, body, fanoutHeld(pass, ctx, s.Body, lockNodeFor(a))) {
+	outer, _ := flow.RepeatedLoops(pass.TypesInfo, ctx.loops, s.Site, v)
+	if outer.Body == nil || sharedGuard(pass.TypesInfo, outer.Body, fanoutHeld(pass, ctx, s.Body, lockNodeFor(a))) {
 		return false
 	}
-	return !fanoutOrdered(pass, s, a.stmt.Pos(), ctx.buffered, body)
+	return !fanoutOrdered(pass, s, a.stmt.Pos(), ctx.buffered, outer.Body)
 }
 
 func runShared(pass *analysis.Pass) (any, error) {

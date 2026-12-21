@@ -42,11 +42,7 @@ func checkLoopDefer(pass *analysis.Pass, g *flow.Graph, loops []flow.Loop, loop 
 	if !ok {
 		return
 	}
-	want := matchLock(dm)
-	if want == "" {
-		return
-	}
-	lockStmt, ok := loopLockStmt(pass, loop.Body.List, i, dk, want)
+	lockStmt, ok := loopLockStmt(pass, loop.Body.List[:i], dk, dm)
 	if !ok {
 		return
 	}
@@ -55,8 +51,8 @@ func checkLoopDefer(pass *analysis.Pass, g *flow.Graph, loops []flow.Loop, loop 
 	}
 	skip, known := memo[dk]
 	if !known {
-		body := flow.RepeatedBody(pass.TypesInfo, loops, ds, dk.Root)
-		skip = body == nil || receiverReplaced(pass.TypesInfo, body, loop.Stmt, dk) ||
+		_, inner := flow.RepeatedLoops(pass.TypesInfo, loops, ds, dk.Root)
+		skip = inner.Body == nil || receiverReplaced(pass.TypesInfo, inner, dk) ||
 			loopUnlocks(pass, loop.Body.List, dk)
 		memo[dk] = skip
 	}
@@ -67,11 +63,11 @@ func checkLoopDefer(pass *analysis.Pass, g *flow.Graph, loops []flow.Loop, loop 
 	pass.Reportf(ds.Call.Pos(), "the deferred unlock runs at function exit, so the second iteration locks %s while it is held: unlock at the end of each iteration", recv)
 }
 
-func receiverReplaced(info *types.Info, body *ast.BlockStmt, loop ast.Stmt, key flow.Key) bool {
-	if headerDeclares(info, loop, key) || reassignsRoot(info, body, key) {
+func receiverReplaced(info *types.Info, loop flow.Loop, key flow.Key) bool {
+	if headerDeclares(info, loop.Stmt, key) || reassignsRoot(info, loop.Body, key) {
 		return true
 	}
-	f, ok := loop.(*ast.ForStmt)
+	f, ok := loop.Stmt.(*ast.ForStmt)
 	return ok && f.Post != nil && reassignsRoot(info, f.Post, key)
 }
 
@@ -146,8 +142,12 @@ func matchLock(deferMethod string) string {
 	return ""
 }
 
-func loopLockStmt(pass *analysis.Pass, list []ast.Stmt, upto int, key flow.Key, want string) (ast.Stmt, bool) {
-	for _, st := range list[:upto] {
+func loopLockStmt(pass *analysis.Pass, before []ast.Stmt, key flow.Key, deferMethod string) (ast.Stmt, bool) {
+	want := matchLock(deferMethod)
+	if want == "" {
+		return nil, false
+	}
+	for _, st := range before {
 		if stmtIsLock(pass, st, key, want) {
 			return st, true
 		}

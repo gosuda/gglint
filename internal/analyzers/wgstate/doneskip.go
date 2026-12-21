@@ -108,7 +108,7 @@ func coversReturn(info *types.Info, n ast.Node, key flow.Key) bool {
 	if call == nil {
 		return false
 	}
-	if _, direct := n.(*ast.ExprStmt); direct && (isPanicCall(info, call) || isTestFail(info, call) || isExitCall(info, call)) {
+	if _, direct := n.(*ast.ExprStmt); direct && isEndingCall(info, call) {
 		return true
 	}
 	if k, _, ok := wgKey(info, call, "Done"); ok {
@@ -209,7 +209,7 @@ func followsExit(info *types.Info, rest []ast.Stmt) bool {
 		if b, ok := u.(*ast.BranchStmt); ok && (b.Tok == token.BREAK || b.Tok == token.GOTO) {
 			return true
 		}
-		if call, ok := directCall(s); ok && isEndingCall(info, call) {
+		if call, ok := directCall(s); ok && isTestFail(info, call) {
 			return true
 		}
 	}
@@ -217,7 +217,7 @@ func followsExit(info *types.Info, rest []ast.Stmt) bool {
 }
 
 func isEndingCall(info *types.Info, call *ast.CallExpr) bool {
-	return isTestFail(info, call)
+	return isPanicCall(info, call) || isTestFail(info, call) || isExitCall(info, call)
 }
 
 func isPanicCall(info *types.Info, call *ast.CallExpr) bool {

@@ -45,3 +45,29 @@ func explicitNamed() {
 	var g errgroup.Group
 	(*errgroup.Group).Go(&g, work)
 }
+
+func conditionalRebind(stop bool) error {
+	var g, other errgroup.Group
+	p := &g
+	p.Go(func() error {
+		if stop {
+			p = &other
+		}
+		return p.Wait() // want "so it waits for itself"
+	})
+	return g.Wait()
+}
+
+func bothBranchesRebind(stop bool) error {
+	var g, a, b errgroup.Group
+	p := &g
+	p.Go(func() error {
+		if stop {
+			p = &a
+		} else {
+			p = &b
+		}
+		return p.Wait()
+	})
+	return g.Wait()
+}

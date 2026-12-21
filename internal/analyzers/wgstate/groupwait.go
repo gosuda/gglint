@@ -47,13 +47,24 @@ func checkGroupCall(pass *analysis.Pass, call *ast.CallExpr) {
 	if !ok || sp.Group.Root == nil || sp.Body == nil || sp.Body.Body == nil {
 		return
 	}
-	findGroupWaits(pass, sp.Body, sp.Group)
+	waits, writes := groupWaitSites(pass.TypesInfo, sp.Body, sp.Group)
+	if len(waits) == 0 {
+		return
+	}
+	graph := flow.NewGraph(pass, sp.Body)
+	// A self-wait remains possible if any path reaches Wait with the
+	// original receiver. The arguments are evaluated before an assignment.
+	transfer := func(n ast.Node, original bool) bool { return original && !writes[n] }
+	flow.Forward(graph, true, transfer, func(a, b bool) bool { return a || b }, func(n ast.Node, original bool) {
+		if original {
+			reportGroupWaits(pass, graph, n, waits)
+		}
+	})
 }
 
-func findGroupWaits(pass *analysis.Pass, lit *ast.FuncLit, k flow.Key) {
-	info := pass.TypesInfo
+func groupWaitSites(info *types.Info, lit *ast.FuncLit, k flow.Key) ([]*ast.CallExpr, map[ast.Node]bool) {
 	var waits []*ast.CallExpr
-	var writes []ast.Node
+	writes := make(map[ast.Node]bool)
 	ast.Inspect(lit.Body, func(n ast.Node) bool {
 		switch n := n.(type) {
 		case *ast.FuncLit, *ast.GoStmt:
@@ -62,35 +73,27 @@ func findGroupWaits(pass *analysis.Pass, lit *ast.FuncLit, k flow.Key) {
 			if isGroupWait(info, n, k) {
 				waits = append(waits, n)
 			}
-		case *ast.AssignStmt, *ast.RangeStmt:
+		case *ast.AssignStmt:
 			if flow.Assigns(info, n, k) {
-				writes = append(writes, n)
+				writes[n] = true
+			}
+		case *ast.RangeStmt:
+			if flow.Assigns(info, n, k) {
+				// The CFG represents a range header by its expression.
+				writes[n.X] = true
 			}
 		}
 		return true
 	})
-	if len(waits) == 0 {
-		return
-	}
-	var graph *flow.Graph
-	if len(writes) != 0 {
-		graph = flow.NewGraph(pass, lit)
-	}
-	for _, call := range waits {
-		if receiverChanged(graph, writes, call) {
-			continue
-		}
-		pass.Reportf(call.Pos(), "this Wait runs inside a function of the same group, so it waits for itself and never returns: move the Wait to the goroutine that started the group, and return this function's error instead")
-	}
+	return waits, writes
 }
 
-func receiverChanged(g *flow.Graph, writes []ast.Node, call *ast.CallExpr) bool {
-	for _, write := range writes {
-		if g == nil || g.Reaches(write, call, nil) {
-			return true
+func reportGroupWaits(pass *analysis.Pass, g *flow.Graph, n ast.Node, waits []*ast.CallExpr) {
+	for _, wait := range waits {
+		if g.SameNode(n, wait) {
+			pass.Reportf(wait.Pos(), "this Wait can run inside a function of the same group, so it waits for itself and never returns: move the Wait to the goroutine that started the group, and return this function's error instead")
 		}
 	}
-	return false
 }
 
 func isGroupWait(info *types.Info, call *ast.CallExpr, k flow.Key) bool {

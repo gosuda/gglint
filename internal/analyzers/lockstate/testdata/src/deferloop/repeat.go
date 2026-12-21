@@ -50,3 +50,25 @@ func replacedSibling() {
 		defer s.mu.Unlock() // want "the deferred unlock runs at function exit"
 	}
 }
+
+func outerReplacement() {
+	var s lockFields
+	for range 2 {
+		s.mu = new(sync.Mutex)
+		for range 2 {
+			s.mu.Lock()
+			defer s.mu.Unlock() // want "the deferred unlock runs at function exit"
+		}
+	}
+}
+
+func outerReplacementOnce() {
+	var s lockFields
+	for range 2 {
+		s.mu = new(sync.Mutex)
+		for range 1 {
+			s.mu.Lock()
+			defer s.mu.Unlock()
+		}
+	}
+}
