@@ -297,3 +297,30 @@ func TestWritePropagatesTheWriterError(t *testing.T) {
 		})
 	}
 }
+
+func TestAgentSeparatorsBelongToFormatter(t *testing.T) {
+	t.Parallel()
+	f := finding.Finding{Rule: "r", Pos: pos("dir\nname/a.go", 1, 1), Message: "part\tfix: data",
+		Related: []finding.Related{{Position: pos("dir\tb.go", 2, 1), Message: "café\r\nhere"}},
+		Fixes:   []string{"use\tthis"}}
+	fs := []finding.Finding{f}
+	out := render(t, report.FormatAgent, config.Standard, "", fs)
+	want := "\"dir\\nname/a.go\":1:1: \"part\\tfix: data\" [r]\trelated: \"dir\\tb.go\":2:1: café here\tfix: \"use\\tthis\"\ngglint: 1 findings in 1 files (mode standard) r=1\n"
+	if out != want {
+		t.Fatalf("agent output %q, want %q", out, want)
+	}
+	var doc struct {
+		Findings []struct{ Path, Message string }
+	}
+	if err := json.Unmarshal([]byte(render(t, report.FormatJSON, config.Standard, "", fs)), &doc, json.MatchCaseInsensitiveNames(true)); err != nil {
+		t.Fatal(err)
+	}
+	if len(doc.Findings) != 1 || doc.Findings[0].Path != f.Pos.Path || doc.Findings[0].Message != f.Message {
+		t.Fatalf("JSON: %+v", doc)
+	}
+	plain := "C:\\dir\\name.go"
+	out = render(t, report.FormatAgent, config.Standard, "", []finding.Finding{{Rule: "r", Pos: pos(plain, 1, 1)}})
+	if !strings.HasPrefix(out, plain+":1:1:") {
+		t.Fatalf("changed path: %q", out)
+	}
+}
