@@ -29,3 +29,27 @@ func persistShared(w Shared) error {
 	w.Save()
 	return nil
 }
+
+func (w Shared) SaveDetached() error {
+	if w.Copy == nil {
+		w.Copy = &Copy{}
+	}
+	w.err = errors.New("detached")
+	return w.err
+}
+
+func (w *Shared) SaveRebound() error {
+	w = &Shared{Copy: &Copy{}}
+	w.err = errors.New("rebound")
+	return w.err
+}
+
+func persistDetached(w Shared) error {
+	w.SaveDetached() // want "the error of w.SaveDetached is dropped"
+	return nil
+}
+
+func persistRebound(w *Shared) error {
+	w.SaveRebound() // want "the error of w.SaveRebound is dropped"
+	return nil
+}

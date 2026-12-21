@@ -226,17 +226,16 @@ func enoughBytes(pass *analysis.Pass, cond ast.Expr, truth bool, buf *types.Var,
 }
 
 func sufficientSize(op token.Token, truth bool, n, need int64) bool {
-	switch op {
-	case token.EQL, token.GEQ:
-		return truth && n >= need
-	case token.NEQ, token.LSS:
-		return !truth && n >= need
-	case token.GTR:
-		return truth && n >= need-1
-	case token.LEQ:
-		return !truth && n >= need-1
+	if truth {
+		if op == token.GTR {
+			return n >= need-1
+		}
+		return (op == token.EQL || op == token.GEQ) && n >= need
 	}
-	return false
+	if op == token.LEQ {
+		return n >= need-1
+	}
+	return (op == token.NEQ || op == token.LSS) && n >= need
 }
 
 func isBufLen(pass *analysis.Pass, expr ast.Expr, buf *types.Var) bool {
