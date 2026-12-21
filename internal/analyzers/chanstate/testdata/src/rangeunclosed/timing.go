@@ -60,3 +60,12 @@ func breakThenClose() {
 	}
 	close(ch)
 }
+
+func newChannelPerIteration() {
+	for {
+		ch := make(chan int)
+		for range ch { // want "cannot close ch in time"
+		}
+		close(ch)
+	}
+}

@@ -51,6 +51,10 @@ type closeSite struct {
 // a defer waits for return. A later statement can run first only if control
 // can flow back from the close to the range, for example in an outer loop.
 func (f *bodyFacts) canClose(k flow.Key, r *ast.RangeStmt, g *flow.Graph) bool {
+	// rangeKeyDeclFacts requires one allocation site. A path through
+	// that site creates a different channel even when the key is unchanged.
+	allocation := f.makes[k][0]
+	replaced := func(n ast.Node) bool { return g.SameNode(n, allocation) }
 	for _, site := range f.closes[k] {
 		if site.nested {
 			return true
@@ -58,7 +62,7 @@ func (f *bodyFacts) canClose(k flow.Key, r *ast.RangeStmt, g *flow.Graph) bool {
 		if site.deferred {
 			continue
 		}
-		if site.call.Pos() < r.End() || g.Reaches(site.call, r.X, nil) {
+		if site.call.Pos() < r.End() || g.Reaches(site.call, r.X, replaced) {
 			return true
 		}
 	}
