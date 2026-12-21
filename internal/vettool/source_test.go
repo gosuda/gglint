@@ -5,7 +5,9 @@ import (
 	"go/parser"
 	"go/token"
 	"io/fs"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"golang.org/x/tools/go/analysis"
@@ -13,6 +15,82 @@ import (
 	"github.com/gosuda/gglint/internal/config"
 	"github.com/gosuda/gglint/internal/rules"
 )
+
+func TestReportingSharesDirectiveReadAndFailure(t *testing.T) {
+	t.Parallel()
+	const name = "/work/a.go"
+	const src = "package p\r\nvar X = 1 //nolint:probe // intentional\r\n"
+	for _, tc := range []struct {
+		name string
+		data string
+		err  error
+	}{
+		{"read failure", "", fs.ErrPermission},
+		{"truncated", "package p\r\n", nil},
+		{"same size edit", strings.Replace(src, "probe", "other", 1), nil},
+		{"unchanged", src, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			e, _ := refusedEngine(t, true)
+			e.known["probe"], e.selected["probe"] = true, true
+			var reads, reports atomic.Int32
+			pass := newPass(t, name, src, func(analysis.Diagnostic) { reports.Add(1) })
+			pass.ReadFile = func(string) ([]byte, error) {
+				reads.Add(1)
+				return []byte(tc.data), tc.err
+			}
+			probe := probeRule()
+			probe.Build = func(config.Config) []*analysis.Analyzer {
+				return []*analysis.Analyzer{{Name: "probe", Run: func(p *analysis.Pass) (any, error) {
+					p.Report(editAt(p.Files[0].Decls[0].Pos()))
+					return nil, nil
+				}}}
+			}
+			analyzers := e.analyzers([]rules.Rule{probe, probe}, false)
+			errs := make([]error, len(analyzers))
+			var wg sync.WaitGroup
+			for i, a := range analyzers {
+				wg.Go(func() { _, errs[i] = a.Run(pass) })
+			}
+			wg.Wait()
+			_, err := e.nolintAnalyzer(nil).Run(pass)
+			if reads.Load() != 1 || reports.Load() != 0 {
+				t.Fatalf("reads = %d, reports = %d, want 1 read and no reports", reads.Load(), reports.Load())
+			}
+			if !errors.Is(errs[0], err) || !errors.Is(errs[1], err) {
+				t.Fatalf("different scan results: %v, %v, %v", errs[0], errs[1], err)
+			}
+			if tc.data == src {
+				if err != nil {
+					t.Fatal(err)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), name) || tc.err != nil && !errors.Is(err, tc.err) {
+				t.Fatalf("error = %v, want filename and cause %v", err, tc.err)
+			}
+		})
+	}
+}
+
+func TestFactsOnlySkipsDirectiveReads(t *testing.T) {
+	t.Parallel()
+	e := newTestEngine(t, config.Config{Mode: config.Standard})
+	pass := newPass(t, "/work/a.go", "package p\nvar X = 1 //nolint:probe // reason\n", func(analysis.Diagnostic) {})
+	pass.ReadFile = func(string) ([]byte, error) {
+		t.Fatal("facts-only unit requested directive source")
+		return nil, fs.ErrPermission
+	}
+	probe := probeRule()
+	a := probe.Build(e.cfg)[0]
+	a.FactTypes = []analysis.Fact{new(boomFact)}
+	producers := e.factsOnly([]rules.Rule{probe})
+	if len(producers) != 1 {
+		t.Fatalf("got %d fact producers, want 1", len(producers))
+	}
+	if _, err := producers[0].Run(pass); err != nil {
+		t.Fatal(err)
+	}
+}
 
 var packageSources = map[string]string{
 	"/work/p/a.go": "package p\n\nvar A = 1\n",
@@ -75,7 +153,7 @@ func TestConcurrentAnalyzersReadEachFileOwnBytesAndDirectives(t *testing.T) {
 		kept[pass.Fset.File(d.Pos).Name()]++
 	}
 	wrongReads := make(chan string, 2*(len(packageSources)+1))
-	analyzers := e.analyzers([]rules.Rule{readerRule("reader", wrongReads), readerRule("other", wrongReads)})
+	analyzers := e.analyzers([]rules.Rule{readerRule("reader", wrongReads), readerRule("other", wrongReads)}, false)
 	var wg sync.WaitGroup
 	for _, a := range analyzers {
 		wg.Go(func() {
