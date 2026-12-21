@@ -17,7 +17,7 @@ func verbV(err error) error {
 }
 
 func verbT(err error) error {
-	return fmt.Errorf("type: %w", err) // want `fmt\.Errorf formats error operand err with %T`
+	return fmt.Errorf("type: %T", err) // want `fmt\.Errorf formats error operand err with %T`
 }
 
 func rawLiteral(err error) error {
@@ -61,7 +61,7 @@ func indexedOperand(err error, n int) error {
 }
 
 func indexedStarWidth(err error) error {
-	return fmt.Errorf("%[1]*w", 3, err) // want `fmt\.Errorf formats error operand err with %\[1\]\*d`
+	return fmt.Errorf("%[1]*d", 3, err) // want `fmt\.Errorf formats error operand err with %\[1\]\*d`
 }
 
 func starWidth(err error) error {
@@ -139,4 +139,20 @@ func otherErrorMethod(t notError) error {
 
 func noArguments() error {
 	return fmt.Errorf("plain")
+}
+
+func repeated(err error) error {
+	return fmt.Errorf("%[1]w / %[1]w", err) // want `fmt\.Errorf passes err\.Error\(\)`
+}
+
+func mixed(err error) error {
+	return fmt.Errorf("%[1]s / %[1]T", err.Error()) // want `fmt\.Errorf passes err\.Error\(\)`
+}
+
+func indexedWidth(err, other error) error {
+	return fmt.Errorf("%% %[1]*[2]w / %[2]w / %[3]w", 5, err, other) // want `fmt\.Errorf passes err\.Error\(\)`
+}
+
+func unsupportedOperand(err, other error) error {
+	return fmt.Errorf("%s / %T", err.Error(), other) // want `fmt\.Errorf passes err\.Error\(\)`
 }

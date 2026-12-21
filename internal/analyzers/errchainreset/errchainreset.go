@@ -37,9 +37,9 @@ string, and each verb's operand is found the way package fmt finds it: a *
 width or precision and an explicit [n] index move the operand, and %% takes
 none. A call whose arguments are spread with ... is skipped; a call whose
 format is not constant is reported only for an err.Error() argument. When the
-format is a string literal and every offending operand has a verb to replace
-(an err.Error() argument needs %s or %v), the finding offers one fix that
-rewrites those verbs to %w and passes the error itself.`,
+format is a string literal and every offending use has a compatible %s or %v
+verb, the finding offers one fix that rewrites all those verbs to %w and
+passes the error itself.`,
 	Requires: []*analysis.Analyzer{inspect.Analyzer},
 	Run:      run,
 }
@@ -179,11 +179,11 @@ func (c chainCall) fixEdits(spec string, verbs []directive, faults []fault) ([]a
 	var targets []directive
 	var edits []analysis.TextEdit
 	for _, f := range faults {
-		v, recv, ok := c.fixTarget(verbs, f)
+		uses, recv, ok := c.fixTargets(verbs, f)
 		if !ok {
 			return nil, false
 		}
-		targets = append(targets, v)
+		targets = append(targets, uses...)
 		if recv != nil {
 			arg := c.call.Args[f.arg]
 			edits = append(edits, analysis.TextEdit{Pos: arg.Pos(), End: arg.End(), NewText: []byte(c.render(recv))})
@@ -193,20 +193,27 @@ func (c chainCall) fixEdits(spec string, verbs []directive, faults []fault) ([]a
 	return append(edits, analysis.TextEdit{Pos: lit.Pos(), End: lit.End(), NewText: []byte(newFormat)}), true
 }
 
-func (c chainCall) fixTarget(verbs []directive, f fault) (directive, ast.Expr, bool) {
+func (c chainCall) fixTargets(verbs []directive, f fault) ([]directive, ast.Expr, bool) {
 	if f.verb != nil {
-		return *f.verb, nil, true
+		return []directive{*f.verb}, nil, f.verb.verb == 's' || f.verb.verb == 'v'
 	}
 	sel, ok := f.errCall.Fun.(*ast.SelectorExpr)
 	if !ok || ast.Unparen(c.call.Args[f.arg]) != ast.Expr(f.errCall) {
-		return directive{}, nil, false
+		return nil, nil, false
 	}
+	// Replacing err.Error() changes the operand of every indexed reference.
+	// Decline the whole fix if any one of them needs the string value.
+	var uses []directive
 	for _, v := range verbs {
-		if v.arg+1 == f.arg && (v.verb == 's' || v.verb == 'v') {
-			return v, sel.X, true
+		if v.arg+1 != f.arg {
+			continue
 		}
+		if (v.verb != 's' && v.verb != 'v') || strings.Contains(v.text, "#") {
+			return nil, nil, false
+		}
+		uses = append(uses, v)
 	}
-	return directive{}, nil, false
+	return uses, sel.X, len(uses) > 0
 }
 
 func spliceVerbs(spec string, targets []directive) string {
