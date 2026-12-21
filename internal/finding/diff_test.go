@@ -11,6 +11,7 @@ import (
 )
 
 func TestDiffUsesWorkTreePathsAndExactLines(t *testing.T) {
+	t.Chdir(t.TempDir())
 	const old = "package p\n\nvar value = 1"
 	const changed = "package p\n\nvar value = 2"
 	repo := committedRepo(t, map[string]string{
@@ -50,6 +51,7 @@ func TestDiffUsesWorkTreePathsAndExactLines(t *testing.T) {
 }
 
 func TestDiffIgnoresLineLengthAndHunkContents(t *testing.T) {
+	t.Chdir(t.TempDir())
 	original := "first\n" + strings.Repeat("x", 5000) + "\nthird\nfourth\n"
 	repo := committedRepo(t, map[string]string{"p.go": original})
 	path := filepath.Join(repo, "p.go")
@@ -67,6 +69,7 @@ func TestDiffIgnoresLineLengthAndHunkContents(t *testing.T) {
 }
 
 func TestDiffReportsOutsidePaths(t *testing.T) {
+	t.Chdir(t.TempDir())
 	repo := committedRepo(t, map[string]string{"p.go": fiveLines})
 	in := []finding.Finding{{Rule: "r", Pos: at(filepath.Join(repo, "..", "p.go"), 1, 1)}}
 	opts := finding.Options{WorkDir: repo, NewFromRev: "HEAD"}
@@ -80,6 +83,7 @@ func TestDiffReportsOutsidePaths(t *testing.T) {
 }
 
 func TestResolveRevisionPinsTreeBeforeEdits(t *testing.T) {
+	t.Chdir(t.TempDir())
 	repo := committedRepo(t, map[string]string{"p.go": fiveLines})
 	for _, rev := range []string{"-bad", "no-such-rev"} {
 		if _, err := finding.ResolveRevision(t.Context(), repo, rev); err == nil || !strings.HasPrefix(err.Error(), "diff: ") {
@@ -100,6 +104,7 @@ func TestResolveRevisionPinsTreeBeforeEdits(t *testing.T) {
 }
 
 func TestDiffKeepsCheckoutSpelling(t *testing.T) {
+	t.Chdir(t.TempDir())
 	repo := committedRepo(t, map[string]string{"a/p.go": fiveLines, "b/p.go": fiveLines})
 	link := filepath.Join(t.TempDir(), "checkout")
 	if err := os.Symlink(repo, link); err != nil {
