@@ -31,23 +31,29 @@ type chanOp struct {
 }
 
 type opWalker struct {
-	info  *types.Info
-	key   flow.Key
-	sel   *ast.SelectStmt
-	inSel bool
-	out   []chanOp
+	info *types.Info
+	key  flow.Key
+	out  []chanOp
 }
 
-func opsOf(info *types.Info, n ast.Node, k flow.Key) []chanOp {
+func opsOf(info *types.Info, n ast.Node, k flow.Key, sites selectSites) []chanOp {
 	w := &opWalker{info: info, key: k}
 	switch n := n.(type) {
 	case ast.Stmt:
-		w.stmt(n)
+		if sel := sites.headers[n]; sel != nil {
+			w.comm(n, sel)
+		} else {
+			w.stmt(n)
+		}
 	case *ast.ValueSpec:
 		w.exprs(n.Values)
 		w.valueSpec(n)
 	case ast.Expr:
-		w.expr(n)
+		if assign := sites.targets[n]; assign != nil {
+			w.receiveTargets(assign)
+		} else {
+			w.expr(n)
+		}
 	}
 	return w.out
 }
@@ -64,7 +70,7 @@ func (w *opWalker) stmt(s ast.Stmt) {
 	}
 	switch s := s.(type) {
 	case *ast.SendStmt:
-		w.send(s)
+		w.send(s, nil)
 	case *ast.AssignStmt:
 		w.assign(s)
 	case *ast.DeclStmt:
@@ -127,7 +133,9 @@ func (w *opWalker) clauses(s ast.Stmt) {
 		w.exprs(s.List)
 		w.stmts(s.Body)
 	case *ast.CommClause:
-		w.comm(s)
+		if assign, ok := s.Comm.(*ast.AssignStmt); ok {
+			w.receiveTargets(assign)
+		}
 		w.stmts(s.Body)
 	case *ast.BlockStmt:
 		w.stmts(s.List)
@@ -136,28 +144,30 @@ func (w *opWalker) clauses(s ast.Stmt) {
 	}
 }
 
-func (w *opWalker) comm(c *ast.CommClause) {
-	if c.Comm == nil {
-		return
+// Only the outer communication depends on the select. Its channel
+// expression and any send value are evaluated on entry.
+func (w *opWalker) comm(stmt ast.Stmt, sel *ast.SelectStmt) {
+	var recv ast.Expr
+	switch s := stmt.(type) {
+	case *ast.SendStmt:
+		w.send(s, sel)
+	case *ast.ExprStmt:
+		recv = s.X
+	case *ast.AssignStmt:
+		recv = s.Rhs[0]
 	}
-	savedIn := w.inSel
-	w.inSel = true
-	w.stmt(c.Comm)
-	w.inSel = savedIn
+	if x, ok := ast.Unparen(recv).(*ast.UnaryExpr); ok {
+		w.unary(x, sel)
+	}
 }
 
 func (w *opWalker) selects(s *ast.SelectStmt) {
-	saved, savedIn := w.sel, w.inSel
-	w.sel, w.inSel = s, false
 	for _, c := range s.Body.List {
-		cc, ok := c.(*ast.CommClause)
-		if !ok {
-			continue
+		if cc, ok := c.(*ast.CommClause); ok {
+			w.comm(cc.Comm, s)
 		}
-		w.comm(cc)
-		w.stmts(cc.Body)
 	}
-	w.sel, w.inSel = saved, savedIn
+	w.stmts(s.Body.List)
 }
 
 func (w *opWalker) opt(s ast.Stmt) {
@@ -166,10 +176,11 @@ func (w *opWalker) opt(s ast.Stmt) {
 	}
 }
 
-func (w *opWalker) send(s *ast.SendStmt) {
+func (w *opWalker) send(s *ast.SendStmt, sel *ast.SelectStmt) {
+	w.expr(s.Chan)
 	w.expr(s.Value)
 	if k, ok := flow.KeyOf(w.info, s.Chan); ok && w.match(k) {
-		w.out = append(w.out, chanOp{Kind: opSend, Key: k, InSelect: w.inSel, Sel: w.selField(), Pos: s.Pos(), Expr: s})
+		w.out = append(w.out, chanOp{Kind: opSend, Key: k, InSelect: sel != nil, Sel: sel, Pos: s.Pos(), Expr: s})
 	}
 }
 
@@ -185,15 +196,23 @@ func (w *opWalker) rangeOver(s *ast.RangeStmt) {
 }
 
 func (w *opWalker) assign(s *ast.AssignStmt) {
-	for _, r := range s.Rhs {
-		w.expr(r)
-	}
+	w.exprs(s.Lhs)
+	w.exprs(s.Rhs)
+	w.writes(s)
+}
+
+func (w *opWalker) receiveTargets(s *ast.AssignStmt) {
+	w.exprs(s.Lhs)
+	w.writes(s)
+}
+
+func (w *opWalker) writes(s *ast.AssignStmt) {
 	for i, l := range s.Lhs {
 		k, ok := keyOfIdent(w.info, l)
 		if !ok || !w.match(k) {
 			continue
 		}
-		op := chanOp{Kind: opAssign, Key: k, InSelect: w.inSel, Sel: w.selField(), Pos: l.Pos(), Expr: l}
+		op := chanOp{Kind: opAssign, Key: k, Pos: l.Pos(), Expr: l}
 		if s.Tok == token.DEFINE && len(s.Rhs) == len(s.Lhs) {
 			op.Kind = opDefine
 			op.Make = isMake(w.info, s.Rhs[i])
@@ -249,7 +268,7 @@ func (w *opWalker) expr(x ast.Expr) {
 	case *ast.Ident, *ast.BasicLit, *ast.Ellipsis:
 		return
 	case *ast.UnaryExpr:
-		w.unary(x)
+		w.unary(x, nil)
 	case *ast.CallExpr:
 		w.call(x)
 	case *ast.BinaryExpr:
@@ -318,10 +337,10 @@ func (w *opWalker) sliceExpr(x *ast.SliceExpr) {
 	w.optExpr(x.Max)
 }
 
-func (w *opWalker) unary(x *ast.UnaryExpr) {
+func (w *opWalker) unary(x *ast.UnaryExpr, sel *ast.SelectStmt) {
 	if x.Op == token.ARROW {
 		if k, ok := flow.KeyOf(w.info, x.X); ok && w.match(k) {
-			w.out = append(w.out, chanOp{Kind: opRecv, Key: k, InSelect: w.inSel, Sel: w.selField(), Pos: x.Pos(), Expr: x})
+			w.out = append(w.out, chanOp{Kind: opRecv, Key: k, InSelect: sel != nil, Sel: sel, Pos: x.Pos(), Expr: x})
 			return
 		}
 	}
@@ -330,7 +349,7 @@ func (w *opWalker) unary(x *ast.UnaryExpr) {
 
 func (w *opWalker) call(c *ast.CallExpr) {
 	if k, ok := closeKey(w.info, c); ok && w.match(k) {
-		w.out = append(w.out, chanOp{Kind: opClose, Key: k, InSelect: w.inSel, Sel: w.selField(), Pos: c.Pos(), Expr: c})
+		w.out = append(w.out, chanOp{Kind: opClose, Key: k, Pos: c.Pos(), Expr: c})
 		return
 	}
 	if isUnevaluatedUnsafe(w.info, c) {
@@ -387,13 +406,6 @@ func (w *opWalker) optExpr(x ast.Expr) {
 
 func (w *opWalker) match(k flow.Key) bool {
 	return w.key.Root == nil || k == w.key
-}
-
-func (w *opWalker) selField() *ast.SelectStmt {
-	if w.inSel {
-		return w.sel
-	}
-	return nil
 }
 
 func closeKey(info *types.Info, c *ast.CallExpr) (flow.Key, bool) {

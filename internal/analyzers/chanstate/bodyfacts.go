@@ -14,7 +14,7 @@ type bodyFacts struct {
 	ranged      map[flow.Key]bool
 	rangedAny   map[flow.Key]bool
 	makes       map[flow.Key][]*ast.CallExpr
-	closes      map[flow.Key]bool
+	closes      map[flow.Key][]closeSite
 }
 
 func (f *bodyFacts) isReassigned(k flow.Key) bool {
@@ -41,8 +41,28 @@ func (f *bodyFacts) makeCalls(k flow.Key) (*ast.CallExpr, bool) {
 	return calls[0], true
 }
 
-func (f *bodyFacts) isClosed(k flow.Key) bool {
-	return f.closes[k]
+type closeSite struct {
+	call     *ast.CallExpr
+	nested   bool
+	deferred bool
+}
+
+// A nested function may close the channel independently. In this function
+// a defer waits for return. A later statement can run first only if control
+// can flow back from the close to the range, for example in an outer loop.
+func (f *bodyFacts) canClose(k flow.Key, r *ast.RangeStmt, g *flow.Graph) bool {
+	for _, site := range f.closes[k] {
+		if site.nested {
+			return true
+		}
+		if site.deferred {
+			continue
+		}
+		if site.call.Pos() < r.End() || g.Reaches(site.call, r.X, nil) {
+			return true
+		}
+	}
+	return false
 }
 
 func collectBodyFacts(info *types.Info, fn ast.Node) *bodyFacts {
@@ -52,7 +72,7 @@ func collectBodyFacts(info *types.Info, fn ast.Node) *bodyFacts {
 		ranged:      map[flow.Key]bool{},
 		rangedAny:   map[flow.Key]bool{},
 		makes:       map[flow.Key][]*ast.CallExpr{},
-		closes:      map[flow.Key]bool{},
+		closes:      map[flow.Key][]closeSite{},
 	}
 	body := flow.Body(fn)
 	if body == nil {
@@ -63,6 +83,7 @@ func collectBodyFacts(info *types.Info, fn ast.Node) *bodyFacts {
 	var ranges []*ast.RangeStmt
 	var lits []*ast.FuncLit
 	var calls []*ast.CallExpr
+	deferred := map[*ast.CallExpr]bool{}
 	ast.Inspect(body, func(n ast.Node) bool {
 		switch n := n.(type) {
 		case *ast.AssignStmt:
@@ -75,6 +96,8 @@ func collectBodyFacts(info *types.Info, fn ast.Node) *bodyFacts {
 			lits = append(lits, n)
 		case *ast.CallExpr:
 			calls = append(calls, n)
+		case *ast.DeferStmt:
+			deferred[n.Call] = true
 		}
 		return true
 	})
@@ -82,7 +105,7 @@ func collectBodyFacts(info *types.Info, fn ast.Node) *bodyFacts {
 	fillCopiedSets(info, f, assigns, specs)
 	fillRangedSets(info, f, ranges, lits)
 	fillMakesSets(info, f, assigns, specs, lits)
-	fillClosesSets(info, f, calls)
+	fillClosesSets(info, f, calls, lits, deferred)
 	fillAnyRanges(info, f, ranges)
 	return f
 }
@@ -245,10 +268,10 @@ func collectSpecMakes(info *types.Info, f *bodyFacts, specs []*ast.ValueSpec, li
 	}
 }
 
-func fillClosesSets(info *types.Info, f *bodyFacts, calls []*ast.CallExpr) {
+func fillClosesSets(info *types.Info, f *bodyFacts, calls []*ast.CallExpr, lits []*ast.FuncLit, deferred map[*ast.CallExpr]bool) {
 	for _, c := range calls {
 		if kk, ok := closeKey(info, c); ok {
-			f.closes[kk] = true
+			f.closes[kk] = append(f.closes[kk], closeSite{call: c, nested: insideAny(lits, c), deferred: deferred[c]})
 		}
 	}
 }
