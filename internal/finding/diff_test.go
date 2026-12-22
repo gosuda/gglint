@@ -468,6 +468,40 @@ func TestTwoDotRangeDropsStoredCRLFRawStringTextReusedAsCode(t *testing.T) {
 	}
 }
 
+func TestTwoDotRangeDoesNotCountDeletedDuplicateStatement(t *testing.T) {
+	t.Chdir(t.TempDir())
+	base := "package p\n\nfunc f() {\n\tif a {\n\t\tpanic(\"TODO\")\n\t}\n\tif b {\n\t\tpanic(\"ready\")\n\t}\n\tif c {\n\t\tpanic(\"TODO\") // legacy\n\t}\n}\n"
+	right := strings.Replace(base, "ready", "TODO", 1)
+	joined := "package p\n\nfunc f() {\n\tif b { panic(\"TODO\") }\n\tif c { panic(\"TODO\") } // legacy\n}\n"
+	repo := committedRepo(t, map[string]string{"p.go": base})
+	path := filepath.Join(repo, "p.go")
+	writeFile(t, path, right)
+	git(t, repo, "commit", "-qam", "select second duplicate")
+	writeFile(t, path, joined)
+	rev, err := finding.ResolveRevision(t.Context(), repo, "HEAD~1..HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	in := []finding.Finding{
+		{Rule: "r", Pos: at(path, 4, 1)},
+		{Rule: "r", Pos: at(path, 5, 1)},
+	}
+	got := keys(process(t, in, finding.Options{WorkDir: repo, NewFromRev: rev}))
+	if want := []string{"p.go:4:1 r "}; !slices.Equal(got, want) {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+}
+
+func TestTwoDotRangeDropsDeletedRawOpeningComment(t *testing.T) {
+	t.Chdir(t.TempDir())
+	base := "package p\n\nfunc f() {\n\tprintln(`\nbody\n`) // FIXME: existing\n}\n"
+	right := strings.Replace(base, "\tprintln(`", "\tprintln(/* TODO: new */ `", 1)
+	joined := "package p\n\nfunc f() {\n\tprintln(`body`) // FIXME: existing\n}\n"
+	if got := shortenedReplacementFindings(t, base, right, joined); len(got) != 0 {
+		t.Fatalf("kept preexisting warning after the selected raw-opening comment was deleted: %v", got)
+	}
+}
+
 func TestTwoDotRangeExcludesChangesAfterRightEndpoint(t *testing.T) {
 	t.Chdir(t.TempDir())
 	repo := committedRepo(t, map[string]string{"p.go": fiveLines})
