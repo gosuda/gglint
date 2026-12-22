@@ -81,6 +81,8 @@ A clean run prints `gglint: 0 findings in 0 files (mode standard)` and exits 0. 
 
 `gglint run -h` and `gglint rules -h` print the command's flags to stderr and exit 2.
 
+`rules` and `version` reject extra positional arguments. An explicit empty flag value is a usage error. Omit the flag to keep its default.
+
 ### `gglint run`
 
 | Flag | Meaning |
@@ -114,6 +116,8 @@ path:line:col: message [token]<TAB>related: path:line:col: message<TAB>fix: <mes
 
 gglint: N findings in F files (mode M) rule=count rule=count
 ```
+
+In `agent` and `text`, line breaks in messages become spaces. Paths with tabs or line breaks and messages with tabs use Go string quoting. JSON preserves the original strings.
 
 `text` format indents related positions and fixes on their own lines. `json` format prints one object with `mode`, `config` when set, and a `findings` array. In `agent` and `text`, each finding carries a token: the rule name, or `rule:check` when the rule runs more than one analyzer, for example `staticcheck:SA1015` or `chanstate:doubleclose`. In `json`, the same value is split into separate `rule` and `check` fields, so the first example reads `"rule": "staticcheck", "check": "SA1015"`.
 

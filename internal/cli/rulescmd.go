@@ -18,11 +18,14 @@ func rulesCommand(args []string, stdout, stderr io.Writer) int {
 	var selected bool
 	fs := flag.NewFlagSet("rules", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	fs.StringVar(&mode, "mode", "", "list rules at or below this mode")
-	fs.StringVar(&configPath, "config", "", "path of gglint.toml (with -selected)")
+	stringOption(fs, &mode, "mode", "list rules at or below this mode")
+	stringOption(fs, &configPath, "config", "path of gglint.toml (with -selected)")
 	fs.BoolVar(&selected, "selected", false, "list the rules a run would select")
 	if err := fs.Parse(args); err != nil {
 		return fail(stderr, exitUsage, err)
+	}
+	if fs.NArg() != 0 {
+		return fail(stderr, exitUsage, fmt.Errorf("rules: unexpected argument %q", fs.Arg(0)))
 	}
 	if configPath != "" && !selected {
 		return fail(stderr, exitUsage, errors.New("-config requires -selected"))

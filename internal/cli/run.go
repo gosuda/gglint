@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -29,14 +30,14 @@ type runOptions struct {
 }
 
 func parseRunFlags(args []string, stderr io.Writer) (runOptions, error) {
-	var opts runOptions
+	opts := runOptions{format: report.FormatAgent}
 	fs := flag.NewFlagSet("run", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	fs.StringVar(&opts.configPath, "config", "", "path of gglint.toml")
-	fs.StringVar(&opts.mode, "mode", "", "basic, standard, or strict")
-	fs.StringVar(&opts.format, "format", report.FormatAgent, "agent, text, or json")
+	stringOption(fs, &opts.configPath, "config", "path of gglint.toml")
+	stringOption(fs, &opts.mode, "mode", "basic, standard, or strict")
+	stringOption(fs, &opts.format, "format", "agent, text, or json")
 	fs.BoolVar(&opts.fix, "fix", false, "apply admitted fixes, refuse the rest with a message, then report what is left")
-	fs.StringVar(&opts.newFromRev, "new-from-rev", "", "report only findings in lines changed since REV")
+	stringOption(fs, &opts.newFromRev, "new-from-rev", "report only findings in lines changed since REV")
 	if err := fs.Parse(args); err != nil {
 		return runOptions{}, err
 	}
@@ -48,6 +49,17 @@ func parseRunFlags(args []string, stderr io.Writer) (runOptions, error) {
 		return runOptions{}, fmt.Errorf("unknown format %q (want agent, text, or json)", opts.format)
 	}
 	return opts, nil
+}
+
+// Validate every occurrence, including overrides followed by a valid value.
+func stringOption(fs *flag.FlagSet, dst *string, name, usage string) {
+	fs.Func(name, usage, func(value string) error {
+		if value == "" {
+			return errors.New("expected a nonempty value")
+		}
+		*dst = value
+		return nil
+	})
 }
 
 type session struct {
@@ -208,14 +220,18 @@ func writeResolvedConfig(cfg config.Config) (string, error) {
 		return "", err
 	}
 	dir := filepath.Join(cacheDir, "gglint")
-	if err := os.MkdirAll(dir, 0o750); err != nil {
-		return "", err
+	if mkdirErr := os.MkdirAll(dir, 0o750); mkdirErr != nil {
+		return "", mkdirErr
 	}
 	data := cfg.Encode()
 	sum := sha256.Sum256(data)
 	path := filepath.Join(dir, "config-"+hex.EncodeToString(sum[:])+".json")
-	if _, err := os.Stat(path); err == nil {
+	cached, err := os.ReadFile(path)
+	switch {
+	case err == nil && bytes.Equal(cached, data):
 		return path, nil
+	case err != nil && !errors.Is(err, os.ErrNotExist):
+		return "", fmt.Errorf("read resolved config: %w", err)
 	}
 	return path, replaceFile(dir, path, data)
 }

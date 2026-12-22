@@ -32,6 +32,9 @@ func Main(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	case "update":
 		return updateCommand(ctx, args[1:], stdout, stderr)
 	case "version":
+		if len(args) > 1 {
+			return fail(stderr, exitUsage, fmt.Errorf("version: unexpected argument %q", args[1]))
+		}
 		return versionCommand(stdout, stderr)
 	default:
 		if isVettoolInvocation(args) {
