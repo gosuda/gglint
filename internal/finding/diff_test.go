@@ -230,6 +230,25 @@ func TestTwoDotRangeDropsContentDeletedFromShorterReplacement(t *testing.T) {
 	}
 }
 
+func TestTwoDotRangeDropsIdentifierPrefixInShorterReplacement(t *testing.T) {
+	t.Chdir(t.TempDir())
+	base := "package p\n\nfunc f() {\n\tlogf(\n\t\t\"value: %d\",\n\t\tvalue,\n\t)\n}\n"
+	right := strings.Replace(base, "\t\t\"value: %d\",", "\t\t\"value: %d\", bad,", 1)
+	repo := committedRepo(t, map[string]string{"p.go": base})
+	path := filepath.Join(repo, "p.go")
+	writeFile(t, path, right)
+	git(t, repo, "commit", "-qam", "select format argument")
+	writeFile(t, path, "package p\n\nfunc f() {\n\tlogf(\"value: %d\", badValue, value)\n}\n")
+	rev, err := finding.ResolveRevision(t.Context(), repo, "HEAD~1..HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	in := []finding.Finding{{Rule: "r", Pos: at(path, 4, 1)}}
+	if got := process(t, in, finding.Options{WorkDir: repo, NewFromRev: rev}); len(got) != 0 {
+		t.Fatalf("kept diagnostic for a different identifier: %v", got)
+	}
+}
+
 func TestTwoDotRangeExcludesChangesAfterRightEndpoint(t *testing.T) {
 	t.Chdir(t.TempDir())
 	repo := committedRepo(t, map[string]string{"p.go": fiveLines})

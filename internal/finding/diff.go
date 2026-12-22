@@ -5,6 +5,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"go/scanner"
+	"go/token"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -408,14 +410,49 @@ func mapShortenedLine(edit diffHunk, offset int) (hunk, bool) {
 }
 
 func contentSurvives(source, dest string) bool {
-	if source == "" {
+	needles := scanContentTokens(source)
+	for len(needles) > 0 && (needles[len(needles)-1] == "," || needles[len(needles)-1] == ";") {
+		needles = needles[:len(needles)-1]
+	}
+	if len(needles) == 0 {
 		return false
 	}
-	if strings.Contains(dest, source) {
-		return true
+	return tokenSubsequence(needles, scanContentTokens(dest))
+}
+
+func scanContentTokens(src string) []string {
+	fset := token.NewFileSet()
+	file := fset.AddFile("", fset.Base(), len(src))
+	var scan scanner.Scanner
+	scan.Init(file, []byte(src), nil, 0)
+	var tokens []string
+	for {
+		_, tok, lit := scan.Scan()
+		if tok == token.EOF {
+			return tokens
+		}
+		if tok == token.ILLEGAL {
+			continue
+		}
+		if lit != "" {
+			tokens = append(tokens, lit)
+		} else {
+			tokens = append(tokens, tok.String())
+		}
 	}
-	unjoined := strings.TrimRight(source, ",;")
-	return unjoined != "" && unjoined != source && strings.Contains(dest, unjoined)
+}
+
+func tokenSubsequence(needles, haystack []string) bool {
+	at := 0
+	for _, tok := range haystack {
+		if tok == needles[at] {
+			at++
+			if at == len(needles) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func mergeHunks(input []hunk) []hunk {
