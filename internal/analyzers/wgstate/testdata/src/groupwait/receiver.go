@@ -125,3 +125,75 @@ func localAllocationAlias() error {
 	})
 	return g.Wait()
 }
+
+func overwrittenBeforeLaunch(stop bool) error {
+	var g, other errgroup.Group
+	p := &g
+	if stop {
+		p = &other
+	}
+	p = &g
+	p.Go(func() error {
+		p = &g
+		return p.Wait() // want "so it waits for itself"
+	})
+	return g.Wait()
+}
+
+func allocationAliasSelfWait() error {
+	g := new(errgroup.Group)
+	p := g
+	p.Go(func() error {
+		p = g
+		return p.Wait() // want "so it waits for itself"
+	})
+	return g.Wait()
+}
+
+func savedAliasSelfWait() error {
+	var g errgroup.Group
+	saved := &g
+	p := saved
+	p.Go(func() error {
+		p = saved
+		return p.Wait() // want "so it waits for itself"
+	})
+	return g.Wait()
+}
+
+func rangeAliasInvalidatedSelfWait() error {
+	var g errgroup.Group
+	p := &g
+	p.Go(func() error {
+		other := new(errgroup.Group)
+		for _, other = range []*errgroup.Group{p} {
+		}
+		p = other
+		return p.Wait() // want "so it waits for itself"
+	})
+	return g.Wait()
+}
+
+func chainedAliasSelfWait() error {
+	var g errgroup.Group
+	saved := &g
+	other := saved
+	p := other
+	p.Go(func() error {
+		p = other
+		return p.Wait() // want "so it waits for itself"
+	})
+	return g.Wait()
+}
+
+func chainedAliasComparedWithRootSelfWait() error {
+	var g errgroup.Group
+	saved := &g
+	other := saved
+	p := &g
+	p.Go(func() error {
+		p = other
+		return p.Wait() // want "so it waits for itself"
+	})
+	return g.Wait()
+}

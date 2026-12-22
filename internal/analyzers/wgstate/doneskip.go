@@ -27,7 +27,7 @@ func runDoneskip(pass *analysis.Pass) (any, error) {
 			if s.Body == nil || s.Body.Body == nil {
 				continue
 			}
-			checkDoneskip(pass, fn, s.Site, s.Body)
+			checkDoneskip(pass, fn, s.Site, s.Body, s.Group)
 		}
 	})
 	return nil, nil
@@ -39,16 +39,55 @@ type doneCall struct {
 	pos  token.Pos
 }
 
-func checkDoneskip(pass *analysis.Pass, fn, site ast.Node, lit *ast.FuncLit) {
+func checkDoneskip(pass *analysis.Pass, fn, site ast.Node, lit *ast.FuncLit, spawnGroup flow.Key) {
 	dones := collectDones(pass.TypesInfo, lit)
 	if len(dones) == 0 {
 		return
 	}
 	g := flow.NewGraph(pass, lit)
 	for _, d := range dones {
-		spawnSetup := spawnSetupReaches(pass, fn, site, d.key)
+		setupKey := d.key
+		if spawnGroup.Root != nil && callbackParameter(pass.TypesInfo, lit, d.key.Root) {
+			setupKey = spawnGroup
+		}
+		spawnSetup := enclosingParameter(pass.TypesInfo, fn, setupKey.Root) || spawnSetupReaches(pass, fn, site, setupKey)
 		checkRelease(pass, lit, g, d, spawnSetup)
 	}
+}
+
+func enclosingParameter(info *types.Info, fn ast.Node, root types.Object) bool {
+	var params *ast.FieldList
+	switch fn := fn.(type) {
+	case *ast.FuncDecl:
+		params = fn.Type.Params
+	case *ast.FuncLit:
+		params = fn.Type.Params
+	}
+	if params == nil {
+		return false
+	}
+	for _, field := range params.List {
+		for _, name := range field.Names {
+			if info.Defs[name] == root {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func callbackParameter(info *types.Info, lit *ast.FuncLit, root types.Object) bool {
+	if lit.Type == nil || lit.Type.Params == nil {
+		return false
+	}
+	for _, field := range lit.Type.Params.List {
+		for _, name := range field.Names {
+			if info.Defs[name] == root {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func callbackSetupReaches(info *types.Info, g *flow.Graph, lit *ast.FuncLit, key flow.Key, ret *ast.ReturnStmt) bool {
@@ -65,7 +104,7 @@ func callbackSetupReaches(info *types.Info, g *flow.Graph, lit *ast.FuncLit, key
 			return true
 		}
 		k, _, same := wgKey(info, call, "Add")
-		if same && k == key && positiveAddArgument(info, call) && g.Reaches(call, ret, nil) {
+		if same && k == key && possiblyPositiveAddArgument(info, call) && g.Reaches(call, ret, nil) {
 			reaches = true
 			return false
 		}
@@ -110,18 +149,36 @@ func (s *setupSearch) visit(n ast.Node) bool {
 
 func (s *setupSearch) reachesSpawn(call *ast.CallExpr) bool {
 	k, _, same := wgKey(s.info, call, "Add")
-	if !same || k != s.key || !positiveAddArgument(s.info, call) {
+	if !same || k != s.key || !possiblyPositiveAddArgument(s.info, call) {
 		return false
 	}
 	return s.graph.Reaches(call, s.site, nil)
 }
 
-func positiveAddArgument(info *types.Info, call *ast.CallExpr) bool {
-	if len(call.Args) != 1 {
+func possiblyPositiveAddArgument(info *types.Info, call *ast.CallExpr) bool {
+	delta, ok := addDelta(info, call)
+	if !ok {
 		return false
 	}
-	value := info.Types[call.Args[0]].Value
-	return value != nil && constant.Sign(value) > 0
+	value := info.Types[delta].Value
+	return value == nil || constant.Sign(value) > 0
+}
+
+func addDelta(info *types.Info, call *ast.CallExpr) (ast.Expr, bool) {
+	sel, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr)
+	if !ok {
+		return nil, false
+	}
+	if selection := info.Selections[sel]; selection != nil && selection.Kind() == types.MethodExpr {
+		if len(call.Args) != 2 {
+			return nil, false
+		}
+		return call.Args[1], true
+	}
+	if len(call.Args) != 1 {
+		return nil, false
+	}
+	return call.Args[0], true
 }
 
 // Keep the last possible release for each key, in first-seen order.

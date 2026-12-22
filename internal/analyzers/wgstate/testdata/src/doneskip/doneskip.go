@@ -255,3 +255,49 @@ func packageGroupBelowWithoutSetup(stop bool) {
 }
 
 var uninitializedBelowWG sync.WaitGroup
+
+func doneskipReportedRuntimeCount(tasks []int, stop bool) {
+	var wg sync.WaitGroup
+	wg.Add(len(tasks))
+	go func() {
+		if stop {
+			return // want "skips wg.Done"
+		}
+		wg.Done()
+	}()
+	wg.Wait()
+}
+
+func doneskipReportedMethodExprSetup(stop bool) {
+	var wg sync.WaitGroup
+	(*sync.WaitGroup).Add(&wg, 1)
+	go func() {
+		if stop {
+			return // want "skips wg.Done"
+		}
+		wg.Done()
+	}()
+	wg.Wait()
+}
+
+func doneskipReportedParameterSetup(stop bool) {
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func(w *sync.WaitGroup) {
+		if stop {
+			return // want "skips w.Done"
+		}
+		w.Done()
+	}(&wg)
+	wg.Wait()
+}
+
+func doneskipReportedPassedGroup(wg *sync.WaitGroup, stop bool) {
+	go func() {
+		if stop {
+			return // want "skips wg.Done"
+		}
+		wg.Done()
+	}()
+	wg.Wait()
+}

@@ -128,7 +128,7 @@ func originalGroupKey(info *types.Info, files []*ast.File, key flow.Key, site as
 		rhs = definingValue(info, files, key.Root)
 	}
 	if rhs != nil {
-		if pointee, ok := addressedObject(info, rhs); ok {
+		if pointee, ok := boundObject(info, files, rhs); ok {
 			return pointee
 		}
 	}
@@ -160,12 +160,13 @@ func reachingBinding(info *types.Info, files []*ast.File, root types.Object, sit
 }
 
 type bindingSearch struct {
-	info      *types.Info
-	root      types.Object
-	parents   map[ast.Node]ast.Node
-	site      ast.Node
-	best      *bindingValue
-	uncertain bool
+	info         *types.Info
+	root         types.Object
+	parents      map[ast.Node]ast.Node
+	site         ast.Node
+	best         *bindingValue
+	uncertain    bool
+	uncertainPos token.Pos
 }
 
 func (s *bindingSearch) visit(n ast.Node) bool {
@@ -205,6 +206,9 @@ func (s *bindingSearch) collect(stmt ast.Stmt, lhs, rhs []ast.Expr) {
 	}
 	if s.best == nil || b.pos > s.best.pos {
 		s.uncertain = true
+		if b.pos > s.uncertainPos {
+			s.uncertainPos = b.pos
+		}
 	}
 }
 
@@ -214,6 +218,9 @@ func (s *bindingSearch) recordDominating(b bindingValue) {
 	}
 	latest := b
 	s.best = &latest
+	if b.pos > s.uncertainPos {
+		s.uncertain = false
+	}
 }
 
 func (s *bindingSearch) result() (ast.Expr, bool) {
@@ -342,12 +349,77 @@ func identExprs(ids []*ast.Ident) []ast.Expr {
 	return out
 }
 
-func addressedObject(info *types.Info, rhs ast.Expr) (flow.Key, bool) {
-	u, ok := ast.Unparen(rhs).(*ast.UnaryExpr)
-	if !ok || u.Op != token.AND {
+func boundObject(info *types.Info, files []*ast.File, rhs ast.Expr) (flow.Key, bool) {
+	switch x := ast.Unparen(rhs).(type) {
+	case *ast.UnaryExpr:
+		if x.Op == token.AND {
+			return flow.KeyOf(info, x.X)
+		}
+	case *ast.Ident:
+		return stableIdentKey(info, files, x)
+	}
+	return flow.Key{}, false
+}
+
+func stableIdentKey(info *types.Info, files []*ast.File, id *ast.Ident) (flow.Key, bool) {
+	identity, ok := resolveIdentIdentity(info, files, id, 0)
+	if !ok {
 		return flow.Key{}, false
 	}
-	return flow.KeyOf(info, u.X)
+	return identity.key, true
+}
+
+type identityClass uint8
+
+const (
+	identityOpaque identityClass = iota
+	identityFresh
+	identityAddress
+)
+
+type groupIdentity struct {
+	key   flow.Key
+	class identityClass
+}
+
+func resolveIdentIdentity(info *types.Info, files []*ast.File, id *ast.Ident, depth int) (groupIdentity, bool) {
+	if depth >= 8 {
+		return groupIdentity{}, false
+	}
+	obj, ok := info.Uses[id].(*types.Var)
+	if !ok || objectReassigned(info, files, obj) {
+		return groupIdentity{}, false
+	}
+	key, ok := flow.KeyOf(info, id)
+	if !ok {
+		return groupIdentity{}, false
+	}
+	bound := definingValue(info, files, obj)
+	if bound == nil {
+		return groupIdentity{key: key, class: identityOpaque}, true
+	}
+	return resolveBoundIdentity(info, files, key, bound, depth)
+}
+
+func resolveBoundIdentity(info *types.Info, files []*ast.File, key flow.Key, bound ast.Expr, depth int) (groupIdentity, bool) {
+	switch x := ast.Unparen(bound).(type) {
+	case *ast.Ident:
+		return resolveIdentIdentity(info, files, x, depth+1)
+	case *ast.UnaryExpr:
+		if x.Op != token.AND {
+			return groupIdentity{}, false
+		}
+		pointee, ok := flow.KeyOf(info, x.X)
+		if !ok {
+			return groupIdentity{}, false
+		}
+		return groupIdentity{key: pointee, class: identityAddress}, true
+	case *ast.CallExpr:
+		if isNewCall(info, x) {
+			return groupIdentity{key: key, class: identityFresh}, true
+		}
+	}
+	return groupIdentity{}, false
 }
 
 func assignmentWrite(info *types.Info, files []*ast.File, assign *ast.AssignStmt, key, original flow.Key) receiverWrite {
@@ -373,10 +445,6 @@ func targetMatches(info *types.Info, lhs ast.Expr, key flow.Key) bool {
 }
 
 func rhsWrite(info *types.Info, files []*ast.File, rhs ast.Expr, original flow.Key) receiverWrite {
-	return rhsWriteDepth(info, files, rhs, original, 0)
-}
-
-func rhsWriteDepth(info *types.Info, files []*ast.File, rhs ast.Expr, original flow.Key, depth int) receiverWrite {
 	switch x := ast.Unparen(rhs).(type) {
 	case *ast.UnaryExpr:
 		if x.Op != token.AND {
@@ -398,24 +466,23 @@ func rhsWriteDepth(info *types.Info, files []*ast.File, rhs ast.Expr, original f
 			return writeReplace
 		}
 	case *ast.Ident:
-		return identWrite(info, files, x, original, depth)
+		return identWrite(info, files, x, original)
 	}
 	return writeUnknown
 }
 
-func identWrite(info *types.Info, files []*ast.File, id *ast.Ident, original flow.Key, depth int) receiverWrite {
-	if depth >= 4 {
+func identWrite(info *types.Info, files []*ast.File, id *ast.Ident, original flow.Key) receiverWrite {
+	identity, ok := resolveIdentIdentity(info, files, id, 0)
+	if !ok {
 		return writeUnknown
 	}
-	obj, ok := info.Uses[id].(*types.Var)
-	if !ok || objectReassigned(info, files, obj) {
-		return writeUnknown
+	if identity.key == original {
+		return writePreserve
 	}
-	bound := definingValue(info, files, obj)
-	if bound == nil {
-		return writeUnknown
+	if identity.class != identityOpaque {
+		return writeReplace
 	}
-	return rhsWriteDepth(info, files, bound, original, depth+1)
+	return writeUnknown
 }
 
 func objectReassigned(info *types.Info, files []*ast.File, obj types.Object) bool {
@@ -443,13 +510,40 @@ func objectReassignedInFile(info *types.Info, file *ast.File, obj types.Object) 
 }
 
 func assignmentReassigns(info *types.Info, n ast.Node, obj types.Object) bool {
-	assign, ok := n.(*ast.AssignStmt)
-	if !ok {
-		return false
+	switch n := n.(type) {
+	case *ast.AssignStmt:
+		return targetsUse(info, n.Lhs, obj)
+	case *ast.RangeStmt:
+		return targetsReassign(info, rangeTargets(n), obj)
 	}
-	for _, target := range assign.Lhs {
+	return false
+}
+
+func rangeTargets(n *ast.RangeStmt) []ast.Expr {
+	var out []ast.Expr
+	if n.Key != nil {
+		out = append(out, n.Key)
+	}
+	if n.Value != nil {
+		out = append(out, n.Value)
+	}
+	return out
+}
+
+func targetsUse(info *types.Info, targets []ast.Expr, obj types.Object) bool {
+	for _, target := range targets {
 		id, ok := ast.Unparen(target).(*ast.Ident)
 		if ok && info.Uses[id] == obj {
+			return true
+		}
+	}
+	return false
+}
+
+func targetsReassign(info *types.Info, targets []ast.Expr, obj types.Object) bool {
+	for _, target := range targets {
+		id, ok := ast.Unparen(target).(*ast.Ident)
+		if ok && (info.Uses[id] == obj || info.Defs[id] == obj) {
 			return true
 		}
 	}
