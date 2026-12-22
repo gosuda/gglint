@@ -192,7 +192,7 @@ func TestTemp(t *testing.T) {
 	}
 }
 
-func TestUsetestingUsesDirectSubtestParamBelowAliasedParent(t *testing.T) {
+func TestUsetestingUsesAliasedParentBelowDirectSubtest(t *testing.T) {
 	t.Parallel()
 	const src = `package p
 
@@ -215,7 +215,7 @@ func TestFiles(parent *testT) {
 			edits = append(edits, fix.TextEdits...)
 		}
 	}
-	if len(edits) != 1 || string(edits[0].NewText) != "child.TempDir()" {
-		t.Fatalf("edits %v, want one child.TempDir replacement", edits)
+	if len(edits) != 1 || string(edits[0].NewText) != "parent.TempDir()" {
+		t.Fatalf("edits %v, want one parent.TempDir replacement", edits)
 	}
 }

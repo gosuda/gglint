@@ -4,7 +4,6 @@ import (
 	"go/ast"
 	"go/types"
 	"maps"
-	"slices"
 
 	"github.com/ldez/usetesting"
 	"golang.org/x/tools/go/analysis"
@@ -90,12 +89,12 @@ func createTempDir(info *types.Info, node ast.Node, edit analysis.TextEdit) *ast
 	return dir
 }
 
-// usetesting reports through the outermost syntactically recognized test function.
+// usetesting reports through the outermost type-recognized test function.
 func outerTestParam(info *types.Info, cur inspector.Cursor) types.Object {
 	var param types.Object
 	recognized := false
 	for fn := range cur.Enclosing((*ast.FuncDecl)(nil), (*ast.FuncLit)(nil)) {
-		field := syntaxTestParam(fn.Node())
+		field := firstParam(fn.Node())
 		if field == nil || !isTestParamType(info.TypeOf(field.Type)) {
 			continue
 		}
@@ -111,7 +110,7 @@ func outerTestParam(info *types.Info, cur inspector.Cursor) types.Object {
 	return param
 }
 
-func syntaxTestParam(node ast.Node) *ast.Field {
+func firstParam(node ast.Node) *ast.Field {
 	var ft *ast.FuncType
 	switch fn := node.(type) {
 	case *ast.FuncDecl:
@@ -124,28 +123,7 @@ func syntaxTestParam(node ast.Node) *ast.Field {
 	if ft.Params.NumFields() == 0 {
 		return nil
 	}
-	field := ft.Params.List[0]
-	if !syntacticTestType(field.Type) {
-		return nil
-	}
-	return field
-}
-
-func syntacticTestType(typ ast.Expr) bool {
-	switch typ := typ.(type) {
-	case *ast.StarExpr:
-		sel, ok := typ.X.(*ast.SelectorExpr)
-		return ok && testingSelector(sel, "T", "B")
-	case *ast.SelectorExpr:
-		return testingSelector(typ, "TB")
-	default:
-		return false
-	}
-}
-
-func testingSelector(sel *ast.SelectorExpr, names ...string) bool {
-	pkg, ok := sel.X.(*ast.Ident)
-	return ok && pkg.Name == "testing" && slices.Contains(names, sel.Sel.Name)
+	return ft.Params.List[0]
 }
 
 func isTestParamType(t types.Type) bool {
