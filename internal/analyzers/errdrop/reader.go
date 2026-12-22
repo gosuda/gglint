@@ -235,25 +235,59 @@ func forwardedMethodReceiverKey(pass *analysis.Pass, sel *ast.SelectorExpr, key 
 		return key
 	}
 	recv := receiverObject(pass.TypesInfo, fn)
-	path, ok := forwardingFieldPath(pass.TypesInfo, forward.X, recv)
-	if !ok {
+	forwardKey, ok := methodReceiverKey(pass.TypesInfo, forward)
+	if !ok || forwardKey.Root != recv {
 		return key
 	}
-	if !forwardingSharesStorage(pass.TypesInfo, fn, forward.X) {
+	if !forwardingSharesStorage(pass.TypesInfo, fn, forward) {
 		return key
 	}
-	key.Path += path
+	key.Path += forwardKey.Path
 	return key
 }
 
-func forwardingSharesStorage(info *types.Info, fn *ast.FuncDecl, expr ast.Expr) bool {
-	if recv, ok := receiverObject(info, fn).(*types.Var); ok {
-		if _, pointer := types.Unalias(recv.Type()).Underlying().(*types.Pointer); pointer {
+func forwardingSharesStorage(info *types.Info, fn *ast.FuncDecl, forward *ast.SelectorExpr) bool {
+	if recv, ok := receiverObject(info, fn).(*types.Var); ok && sharesMemory(recv.Type()) {
+		return true
+	}
+	if sharesMemory(info.TypeOf(forward.X)) {
+		return true
+	}
+	selection := info.Selections[forward]
+	if selection == nil {
+		return false
+	}
+	return selectionSharesMemory(selection)
+}
+
+func selectionSharesMemory(selection *types.Selection) bool {
+	typ := selection.Recv()
+	if sharesMemory(typ) {
+		return true
+	}
+	index := selection.Index()
+	for _, i := range index[:max(len(index)-1, 0)] {
+		st, ok := derefType(typ).Underlying().(*types.Struct)
+		if !ok || i < 0 || i >= st.NumFields() {
+			return false
+		}
+		typ = st.Field(i).Type()
+		if sharesMemory(typ) {
 			return true
 		}
 	}
-	_, pointer := types.Unalias(info.TypeOf(expr)).Underlying().(*types.Pointer)
-	return pointer
+	return false
+}
+
+func sharesMemory(typ types.Type) bool {
+	if typ == nil {
+		return false
+	}
+	switch types.Unalias(typ).Underlying().(type) {
+	case *types.Pointer, *types.Interface:
+		return true
+	}
+	return false
 }
 
 func directForwardingMethod(pass *analysis.Pass, method types.Object, name string) (*ast.FuncDecl, *ast.SelectorExpr, bool) {
@@ -291,24 +325,6 @@ func receiverObject(info *types.Info, fn *ast.FuncDecl) types.Object {
 		return nil
 	}
 	return info.Defs[fn.Recv.List[0].Names[0]]
-}
-
-func forwardingFieldPath(info *types.Info, expr ast.Expr, recv types.Object) (string, bool) {
-	switch e := ast.Unparen(expr).(type) {
-	case *ast.Ident:
-		return "", recv != nil && info.Uses[e] == recv
-	case *ast.SelectorExpr:
-		selection := info.Selections[e]
-		if selection == nil || selection.Kind() != types.FieldVal {
-			return "", false
-		}
-		base, ok := forwardingFieldPath(info, e.X, recv)
-		if !ok {
-			return "", false
-		}
-		return base + "." + e.Sel.Name, true
-	}
-	return "", false
 }
 
 func (r readRequirement) matchesCount(pass *analysis.Pass, args []ast.Expr) bool {

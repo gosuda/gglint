@@ -225,3 +225,44 @@ func unreadCopiedForward(s *copiedScanner) error {
 	}
 	return nil
 }
+
+type nestedInner struct {
+	*bufio.Reader
+	other *bufio.Reader
+}
+
+func (i *nestedInner) UnreadByte() error {
+	return i.other.UnreadByte()
+}
+
+type nestedScanner struct {
+	*nestedInner
+}
+
+func (s *nestedScanner) ReadByte() (byte, error) {
+	return s.nestedInner.ReadByte()
+}
+
+func unreadNestedForward(s *nestedScanner) error {
+	if _, err := s.ReadByte(); err == nil {
+		s.UnreadByte() // want "the error of s.UnreadByte is dropped"
+		return nil
+	}
+	return nil
+}
+
+type pointerEmbeddedCopy struct {
+	*bufio.Reader
+}
+
+func (s pointerEmbeddedCopy) ReadByte() (byte, error) {
+	return s.Reader.ReadByte()
+}
+
+func unreadPointerEmbeddedForward(s *pointerEmbeddedCopy) error {
+	if _, err := s.ReadByte(); err == nil {
+		s.UnreadByte()
+		return nil
+	}
+	return nil
+}
