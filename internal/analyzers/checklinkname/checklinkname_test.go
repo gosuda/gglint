@@ -10,5 +10,5 @@ import (
 
 func TestCheckLinkname(t *testing.T) {
 	t.Parallel()
-	analyzertest.RunIgnoringFacts(t, analysistest.TestData(), Analyzer, "linkname/remote", "linkname/local", "linkname/cmd", "linkname/samepackagepush", "linkname/crosspackagepush", "example.org/selfmain.v2")
+	analyzertest.RunIgnoringFacts(t, analysistest.TestData(), Analyzer, "linkname/remote", "linkname/local", "linkname/cmd", "linkname/samepackagepush", "linkname/crosspackagepush", "linkname/renamedlib", "linkname/renamedpull", "example.org/selfmain.v2")
 }

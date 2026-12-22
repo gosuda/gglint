@@ -72,9 +72,13 @@ func pull(n int) bool
 		t.Fatal(err)
 	}
 	rs := findAllSymbols(pkg)
+	want := rs["p"]["push"]
 	recordPushes(&analysis.Pass{Pkg: pkg}, []*ast.File{f}, rs)
-	if got, ok := rs["other"]["defined"]; !ok || got != rs["p"]["push"] {
-		t.Errorf("rs[other][defined] = %q, %t; want push's signature %q", got, ok, rs["p"]["push"])
+	if got, ok := rs["other"]["defined"]; !ok || got != want {
+		t.Errorf("rs[other][defined] = %q, %t; want push's signature %q", got, ok, want)
+	}
+	if sig, ok := rs["p"]["push"]; ok {
+		t.Errorf("rs[p][push] = %q; want absent after the push renames it", sig)
 	}
 	if sig, ok := rs["other"]["pulled"]; ok {
 		t.Errorf("rs[other][pulled] = %q; want absent, a body-less local pulls the symbol", sig)

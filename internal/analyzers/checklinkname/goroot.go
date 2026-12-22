@@ -25,58 +25,49 @@ func linknameFiles(pass *analysis.Pass, rs ResolvedSymbols) []*ast.File {
 			checked = append(checked, f)
 		}
 	}
-	if localSymbols := rs[pass.Pkg.Path()]; localSymbols != nil {
-		rs[pass.Pkg.Path()] = maps.Clone(localSymbols)
-	}
 	recordPushes(pass, pass.Files, rs)
-	recordSamePackagePulls(pass, pass.Files, rs)
 	return checked
 }
 
-// recordSamePackagePulls mirrors the local-name remap in the checker without
-// mutating the checker-owned map. The copy keeps a same-package pull resolvable
-// while preventing that remap from deleting a same-package push definition.
-func recordSamePackagePulls(pass *analysis.Pass, files []*ast.File, rs ResolvedSymbols) {
-	bodies := functionsWithBody(files)
-	silent := *pass
-	silent.Report = func(analysis.Diagnostic) {}
-	localSymbols := rs[pass.Pkg.Path()]
-	for _, f := range files {
-		for _, sym := range findLinknames(&silent, f) {
-			sig, ok := localSymbols[sym.local]
-			if !ok || bodies[sym.local] {
-				continue
-			}
-			remotePackage, remoteName := splitImportPath(pass.Pkg, sym.remote)
-			if remotePackage == pass.Pkg.Path() {
-				localSymbols[remoteName] = sig
-			}
-		}
-	}
-}
-
-// recordPushes adds to rs only push definitions from files, each under its
-// remote package. A linkname on a function with a body pushes it as the remote
-// symbol, in this package or another, and a linkname on a body-less function
-// pulls the remote symbol and adds nothing.
+// recordPushes builds the exported definition map from an unmodified snapshot
+// of declaration signatures. A linkname on a function with a body pushes it as
+// the remote symbol, in this package or another; the source name no longer
+// denotes a defined object-file symbol. A body-less function pulls the remote
+// symbol and adds nothing.
 func recordPushes(pass *analysis.Pass, files []*ast.File, rs ResolvedSymbols) {
 	bodies := functionsWithBody(files)
 	silent := *pass
 	silent.Report = func(analysis.Diagnostic) {}
-	localSymbols := rs[pass.Pkg.Path()]
+	pkgPath := pass.Pkg.Path()
+	original := rs[pkgPath]
+	if original == nil {
+		return
+	}
+	exported := maps.Clone(original)
+	rs[pkgPath] = exported
 	for _, f := range files {
 		for _, sym := range findLinknames(&silent, f) {
-			sig, ok := localSymbols[sym.local]
-			if !ok || !bodies[sym.local] {
-				continue
-			}
-			remotePackage, remoteName := splitImportPath(pass.Pkg, sym.remote)
-			if rs[remotePackage] == nil {
-				rs[remotePackage] = make(map[string]string)
-			}
-			rs[remotePackage][remoteName] = sig
+			recordPush(pass, rs, original, exported, bodies, sym)
 		}
 	}
+}
+
+func recordPush(pass *analysis.Pass, rs ResolvedSymbols, original, exported map[string]string, bodies map[string]bool, sym linknameSymbols) {
+	pkgPath := pass.Pkg.Path()
+	sig, ok := original[sym.local]
+	if !ok || !bodies[sym.local] {
+		return
+	}
+	delete(exported, sym.local)
+	remotePackage, remoteName := splitImportPath(pass.Pkg, sym.remote)
+	target := exported
+	if remotePackage != pkgPath {
+		if rs[remotePackage] == nil {
+			rs[remotePackage] = make(map[string]string)
+		}
+		target = rs[remotePackage]
+	}
+	target[remoteName] = sig
 }
 
 func functionsWithBody(files []*ast.File) map[string]bool {
