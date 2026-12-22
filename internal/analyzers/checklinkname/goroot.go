@@ -72,7 +72,7 @@ func collectPushes(pass *analysis.Pass, files []*ast.File, original, exported ma
 		for _, sym := range findLinknames(&silent, f) {
 			symbols = append(symbols, sym)
 			remotePackage, remoteName := splitImportPath(pass.Pkg, sym.remote)
-			if remotePackage != pass.Pkg.Path() || remoteName != sym.local {
+			if sym.remote == sym.local || remotePackage != pass.Pkg.Path() || remoteName != sym.local {
 				redirected[sym.local] = true
 			}
 		}

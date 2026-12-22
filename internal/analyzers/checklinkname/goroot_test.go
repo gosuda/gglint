@@ -198,6 +198,32 @@ func Export(n int) int { return n }
 	}
 }
 
+func TestRecordPushesRejectsBareSelfLinkedExportedPullTarget(t *testing.T) {
+	t.Parallel()
+	const src = `package p
+
+//go:linkname pull p.Export
+func pull(n int) int
+
+//go:linkname Export Export
+func Export(n int) int { return n }
+`
+	fset := token.NewFileSet()
+	f, err := parser.ParseFile(fset, "p.go", src, parser.ParseComments)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pkg, err := new(types.Config).Check("p", fset, []*ast.File{f}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rs := findAllSymbols(pkg)
+	recordPushes(&analysis.Pass{Pkg: pkg}, []*ast.File{f}, rs)
+	if got, ok := rs["p"]["Export"]; ok {
+		t.Errorf("rs[p][Export] = %q, %t; want absent because the bare alias redirects the object-file symbol", got, ok)
+	}
+}
+
 func TestRecordPushesRejectsBodilessExportedPullTarget(t *testing.T) {
 	t.Parallel()
 	const src = `package p
