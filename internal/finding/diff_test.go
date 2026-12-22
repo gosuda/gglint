@@ -383,6 +383,70 @@ func TestTwoDotRangeDropsRawStringTextQuotedInComment(t *testing.T) {
 	}
 }
 
+func TestTwoDotRangeKeepsRetainedCommentAfterCompactedComma(t *testing.T) {
+	t.Chdir(t.TempDir())
+	base := "package p\n\nfunc f() {\n\tprintln(\n\t\t1,\n\t)\n}\n"
+	right := strings.Replace(base, "\t\t1,\n", "\t\t1, // TODO: finish\n", 1)
+	joined := "package p\n\nfunc f() {\n\tprintln(1) // TODO: finish\n}\n"
+	if got := shortenedReplacementFindings(t, base, right, joined); len(got) != 1 {
+		t.Fatalf("lost diagnostic with a retained trailing comment: %v", got)
+	}
+}
+
+func TestTwoDotRangeKeepsCodeWhenPreexistingCommentIsRemoved(t *testing.T) {
+	t.Chdir(t.TempDir())
+	base := "package p\n\nfunc f() {\n\tprintln(\n\t\t\"ready\", // debug note\n\t)\n}\n"
+	right := strings.Replace(base, "ready", "TODO", 1)
+	joined := "package p\n\nfunc f() {\n\tprintln(\"TODO\")\n}\n"
+	if got := shortenedReplacementFindings(t, base, right, joined); len(got) != 1 {
+		t.Fatalf("lost surviving code after removal of a preexisting comment: %v", got)
+	}
+}
+
+func TestTwoDotRangeMapsRepeatedStatementsInOrder(t *testing.T) {
+	t.Chdir(t.TempDir())
+	base := "package p\n\nfunc f() {\n\tprintln(\n\t\t1,\n\t)\n\tdefer panic(\"ready\")\n\tdefer panic(\"ready\")\n\tprintln(\n\t\t2,\n\t)\n}\n"
+	right := strings.ReplaceAll(base, "ready", "TODO")
+	joined := "package p\n\nfunc f() {\n\tprintln(1)\n\tdefer panic(\"TODO\") // first\n\tdefer panic(\"TODO\") // second\n\tprintln(2)\n}\n"
+	if got := shortenedReplacementFindingsAtLine(t, base, right, joined, 6); len(got) != 1 {
+		t.Fatalf("lost second repeated statement diagnostic: %v", got)
+	}
+}
+
+func TestTwoDotRangeKeepsCompactedRawStringOpeningBoundary(t *testing.T) {
+	t.Chdir(t.TempDir())
+	base := "package p\n\nfunc f() {\n\tprintln(`\nTODO\n`)\n}\n"
+	right := strings.Replace(base, "println(", "panic(", 1)
+	joined := "package p\n\nfunc f() {\n\tpanic(`TODO`)\n}\n"
+	if got := shortenedReplacementFindings(t, base, right, joined); len(got) != 1 {
+		t.Fatalf("lost compacted raw-string opening diagnostic: %v", got)
+	}
+}
+
+func TestTwoDotRangeKeepsCRLFJoinedRawString(t *testing.T) {
+	t.Chdir(t.TempDir())
+	crlf := func(text string) string { return strings.ReplaceAll(text, "\n", "\r\n") }
+	base := crlf("package p\n\nfunc f() {\n\tpanic(`\nLater\n`)\n}\n")
+	right := crlf("package p\n\nfunc f() {\n\tpanic(`\nTODO\n`)\n}\n")
+	joined := crlf("package p\n\nfunc f() {\n\tpanic(`TODO`)\n}\n")
+	repo := committedRepo(t, map[string]string{
+		".gitattributes": "*.go text eol=crlf\n",
+		"p.go":           base,
+	})
+	path := filepath.Join(repo, "p.go")
+	writeFile(t, path, right)
+	git(t, repo, "commit", "-qam", "select raw string line")
+	writeFile(t, path, joined)
+	rev, err := finding.ResolveRevision(t.Context(), repo, "HEAD~1..HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	in := []finding.Finding{{Rule: "r", Pos: at(path, 4, 1)}}
+	if got := process(t, in, finding.Options{WorkDir: repo, NewFromRev: rev}); len(got) != 1 {
+		t.Fatalf("lost CRLF joined raw-string diagnostic: %v", got)
+	}
+}
+
 func TestTwoDotRangeExcludesChangesAfterRightEndpoint(t *testing.T) {
 	t.Chdir(t.TempDir())
 	repo := committedRepo(t, map[string]string{"p.go": fiveLines})

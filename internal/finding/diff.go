@@ -354,12 +354,39 @@ func mapSelectedLines(ctx context.Context, selected, edits []diffHunk, lexical *
 		}
 		end := selectedHunk.destStart + selectedHunk.destCount
 		for line := selectedHunk.destStart; line < end; line++ {
-			if mappedLine, ok := mapEditedLine(ctx, line, edits, lexical, editFile); ok {
+			if mappedLine, ok := mapEditedLine(ctx, line, edits, lexical, editFile, requiredComments(selectedHunk, line)); ok {
 				mapped = append(mapped, mappedLine)
 			}
 		}
 	}
 	return mapped
+}
+
+func requiredComments(selected diffHunk, line int) []string {
+	offset := line - selected.destStart
+	if offset < 0 || offset >= len(selected.destLines) {
+		return nil
+	}
+	after := commentTokens(scanContentTokens(strings.TrimSpace(selected.destLines[offset])))
+	if selected.sourceCount != selected.destCount || offset >= len(selected.sourceLines) {
+		return after
+	}
+	before := commentTokens(scanContentTokens(strings.TrimSpace(selected.sourceLines[offset])))
+	return commentsAdded(before, after)
+}
+
+func commentsAdded(before, after []string) []string {
+	remaining := slices.Clone(before)
+	var added []string
+	for _, comment := range after {
+		at := slices.Index(remaining, comment)
+		if at < 0 {
+			added = append(added, comment)
+			continue
+		}
+		remaining = slices.Delete(remaining, at, at+1)
+	}
+	return added
 }
 
 func findRenameDestination(worktree patchFiles, source string) filePatch {
@@ -371,7 +398,7 @@ func findRenameDestination(worktree patchFiles, source string) filePatch {
 	return filePatch{dest: source}
 }
 
-func mapEditedLine(ctx context.Context, line int, edits []diffHunk, lexical *lexicalContext, editFile filePatch) (hunk, bool) {
+func mapEditedLine(ctx context.Context, line int, edits []diffHunk, lexical *lexicalContext, editFile filePatch, required []string) (hunk, bool) {
 	shift := 0
 	for _, edit := range edits {
 		sourceEnd := edit.sourceStart + edit.sourceCount
@@ -385,7 +412,7 @@ func mapEditedLine(ctx context.Context, line int, edits []diffHunk, lexical *lex
 		case line < sourceEnd:
 			offset := line - edit.sourceStart
 			if edit.sourceCount > edit.destCount {
-				return mapShortenedLine(ctx, edit, offset, lexical, editFile)
+				return mapShortenedLine(ctx, edit, offset, lexical, editFile, required)
 			}
 			if offset >= edit.destCount {
 				return hunk{}, false
@@ -399,25 +426,50 @@ func mapEditedLine(ctx context.Context, line int, edits []diffHunk, lexical *lex
 }
 
 type editMapping struct {
-	edit    diffHunk
-	lexical *lexicalContext
-	file    filePatch
+	edit             diffHunk
+	lexical          *lexicalContext
+	file             filePatch
+	requiredComments []string
 }
 
-func mapShortenedLine(ctx context.Context, edit diffHunk, offset int, lexical *lexicalContext, editFile filePatch) (hunk, bool) {
+func mapShortenedLine(ctx context.Context, edit diffHunk, offset int, lexical *lexicalContext, editFile filePatch, required []string) (hunk, bool) {
 	if edit.destCount == 0 || offset >= len(edit.sourceLines) {
 		return hunk{}, false
 	}
 	needle := strings.TrimSpace(edit.sourceLines[offset])
+	ordinal := repeatedLineOrdinal(edit.sourceLines, offset, needle)
+	mapping := editMapping{edit: edit, lexical: lexical, file: editFile, requiredComments: required}
+	matches := survivingDestinationLines(ctx, needle, edit, mapping, offset)
+	if len(matches) == 0 {
+		return hunk{}, false
+	}
+	if ordinal >= len(matches) {
+		ordinal = len(matches) - 1
+	}
+	return hunk{edit.destStart + matches[ordinal], 1}, true
+}
+
+func repeatedLineOrdinal(lines []string, offset int, needle string) int {
+	ordinal := 0
+	for prior := range offset {
+		if strings.TrimSpace(lines[prior]) == needle {
+			ordinal++
+		}
+	}
+	return ordinal
+}
+
+func survivingDestinationLines(ctx context.Context, needle string, edit diffHunk, mapping editMapping, sourceOffset int) []int {
+	var matches []int
 	for i, dest := range edit.destLines {
 		if i >= edit.destCount {
 			break
 		}
-		if contentSurvives(ctx, needle, strings.TrimSpace(dest), editMapping{edit: edit, lexical: lexical, file: editFile}, offset, i) {
-			return hunk{edit.destStart + i, 1}, true
+		if contentSurvives(ctx, needle, strings.TrimSpace(dest), mapping, sourceOffset, i) {
+			matches = append(matches, i)
 		}
 	}
-	return hunk{}, false
+	return matches
 }
 
 func contentSurvives(ctx context.Context, source, dest string, mapping editMapping, sourceOffset, destOffset int) bool {
@@ -425,14 +477,15 @@ func contentSurvives(ctx context.Context, source, dest string, mapping editMappi
 		return rawStringNeedleInDest(needle, mapping, destOffset)
 	}
 	needles := scanContentTokens(source)
-	for len(needles) > 0 && (needles[len(needles)-1].text == "," || needles[len(needles)-1].text == ";") {
-		needles = needles[:len(needles)-1]
-	}
 	if len(needles) == 0 {
 		return false
 	}
+	codeNeedles := nonCommentTokens(needles)
+	for len(codeNeedles) > 0 && (codeNeedles[len(codeNeedles)-1] == "," || codeNeedles[len(codeNeedles)-1] == ";") {
+		codeNeedles = codeNeedles[:len(codeNeedles)-1]
+	}
 	haystack := scanContentTokens(dest)
-	if tokenSequenceContained(nonCommentTokens(needles), nonCommentTokens(haystack)) && commentsSurvive(commentTokens(needles), commentTokens(haystack)) {
+	if tokenSequenceContained(codeNeedles, nonCommentTokens(haystack)) && commentsSurvive(mapping.requiredComments, commentTokens(haystack)) {
 		return true
 	}
 	return rawStringContentSurvives(ctx, mapping, sourceOffset, destOffset)
@@ -566,7 +619,7 @@ func (l *lexicalContext) destFile(path string) lexicalFile {
 }
 
 func byteLines(data []byte) []string {
-	return strings.Split(string(data), "\n")
+	return strings.Split(strings.ReplaceAll(string(data), "\r\n", "\n"), "\n")
 }
 
 func rawStringSpans(lines []string) []rawStringSpan {
@@ -613,10 +666,50 @@ func rawStringContentSurvives(ctx context.Context, mapping editMapping, sourceOf
 		return false
 	}
 	needle, _, ok := rawStringNeedle(ctx, mapping, sourceOffset)
+	if ok {
+		return rawStringNeedleInDest(needle, mapping, destOffset)
+	}
+	return rawOpeningSurvives(ctx, mapping, sourceOffset, destOffset)
+}
+
+func rawOpeningSurvives(ctx context.Context, mapping editMapping, sourceOffset, destOffset int) bool {
+	sourceLine := mapping.edit.sourceLines[sourceOffset]
+	sourceLineIndex := mapping.edit.sourceStart + sourceOffset - 1
+	sourceFile := mapping.lexical.sourceFile(ctx, mapping.file.source)
+	if !sourceFile.ok || !lineMatches(sourceFile.lines, sourceLineIndex, sourceLine) {
+		return false
+	}
+	sourcePrefix, ok := rawOpeningPrefix(sourceFile, sourceLineIndex, sourceLine, true)
 	if !ok {
 		return false
 	}
-	return rawStringNeedleInDest(needle, mapping, destOffset)
+	destLine := mapping.edit.destLines[destOffset]
+	destLineIndex := mapping.edit.destStart + destOffset - 1
+	destFile := mapping.lexical.destFile(mapping.file.dest)
+	if !destFile.ok || !lineMatches(destFile.lines, destLineIndex, destLine) {
+		return false
+	}
+	destPrefix, ok := rawOpeningPrefix(destFile, destLineIndex, destLine, false)
+	if !ok {
+		return false
+	}
+	needles := nonCommentTokens(scanContentTokens(strings.TrimSpace(sourcePrefix)))
+	if len(needles) == 0 {
+		return false
+	}
+	haystack := nonCommentTokens(scanContentTokens(strings.TrimSpace(destPrefix)))
+	return tokenSequenceContained(needles, haystack)
+}
+
+func rawOpeningPrefix(file lexicalFile, lineIndex int, line string, multiline bool) (string, bool) {
+	base := file.offsets[lineIndex]
+	lineEnd := base + len(line)
+	for _, span := range file.spans {
+		if span.start >= base && span.start < lineEnd && (!multiline || span.end > lineEnd) {
+			return line[:span.start-base], true
+		}
+	}
+	return "", false
 }
 
 func rawStringNeedle(ctx context.Context, mapping editMapping, sourceOffset int) (needle string, rawOnly, ok bool) {
