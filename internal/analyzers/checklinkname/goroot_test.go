@@ -42,6 +42,7 @@ func TestSplitImportPathWithOverlappingImports(t *testing.T) {
 		{"example.org/lib.v2.Server.ServeHTTP", "example.org/lib.v2", "Server.ServeHTTP"},
 		{"example.org/library.DoThing", "example.org/library", "DoThing"},
 		{"example.org/lib.v2x.DoThing", "example.org/lib", "v2x.DoThing"},
+		{"example.org/lib%2ev2.DoThing", "example.org/lib.v2", "DoThing"},
 	}
 	for _, tc := range cases {
 		path, name := splitImportPath(pkg, tc.symbol)
@@ -77,5 +78,33 @@ func pull(n int) bool
 	}
 	if sig, ok := rs["other"]["pulled"]; ok {
 		t.Errorf("rs[other][pulled] = %q; want absent, a body-less local pulls the symbol", sig)
+	}
+}
+
+func TestRecordPushesRecordsDottedSelfDefinitions(t *testing.T) {
+	t.Parallel()
+	const src = `package main
+
+//go:linkname scale example.org/selfmain.v2.scale
+func scale(x int) int { return x * 2 }
+
+//go:linkname halve example.org/selfmain%2ev2.halve
+func halve(x int) int { return x / 2 }
+`
+	fset := token.NewFileSet()
+	f, err := parser.ParseFile(fset, "main.go", src, parser.ParseComments)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pkg, err := new(types.Config).Check("example.org/selfmain.v2", fset, []*ast.File{f}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rs := findAllSymbols(pkg)
+	recordPushes(&analysis.Pass{Pkg: pkg}, []*ast.File{f}, rs)
+	for _, name := range []string{"scale", "halve"} {
+		if got, ok := rs["example.org/selfmain.v2"][name]; !ok || got == "" {
+			t.Errorf("rs[example.org/selfmain.v2][%s] = %q, %t; want a recorded push signature", name, got, ok)
+		}
 	}
 }

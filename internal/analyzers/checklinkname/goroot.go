@@ -4,7 +4,9 @@ import (
 	"go/ast"
 	"go/build"
 	"go/types"
+	"maps"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"golang.org/x/tools/go/analysis"
@@ -13,26 +15,50 @@ import (
 
 // linknameFiles returns the files outside GOROOT, whose linknames are checked.
 // GOROOT pulls may resolve to assembly the analyzer cannot see, so the linker
-// owns them and nothing in GOROOT is reported. GOROOT pushes still define
-// symbols that checked pulls resolve against, so recordPushes adds them to rs.
+// owns them and nothing in GOROOT is reported. Pushes still define symbols
+// that checked pulls resolve against, so recordPushes adds them to rs.
 func linknameFiles(pass *analysis.Pass, rs ResolvedSymbols) []*ast.File {
 	root := realPath(filepath.Join(build.Default.GOROOT, "src")) + string(filepath.Separator)
-	var checked, toolchain []*ast.File
+	var checked []*ast.File
 	for _, f := range pass.Files {
-		if strings.HasPrefix(realPath(pass.Fset.File(f.Package).Name()), root) {
-			toolchain = append(toolchain, f)
-		} else {
+		if !strings.HasPrefix(realPath(pass.Fset.File(f.Package).Name()), root) {
 			checked = append(checked, f)
 		}
 	}
-	recordPushes(pass, toolchain, rs)
+	if localSymbols := rs[pass.Pkg.Path()]; localSymbols != nil {
+		rs[pass.Pkg.Path()] = maps.Clone(localSymbols)
+	}
+	recordPushes(pass, pass.Files, rs)
+	recordSamePackagePulls(pass, pass.Files, rs)
 	return checked
 }
 
-// recordPushes adds to rs only push definitions from files, the GOROOT files
-// of the package, each under its remote package. A linkname on a function with
-// a body pushes it as the remote symbol, in this package or another, and a
-// linkname on a body-less function pulls the remote symbol and adds nothing.
+// recordSamePackagePulls mirrors the local-name remap in the checker without
+// mutating the checker-owned map. The copy keeps a same-package pull resolvable
+// while preventing that remap from deleting a same-package push definition.
+func recordSamePackagePulls(pass *analysis.Pass, files []*ast.File, rs ResolvedSymbols) {
+	bodies := functionsWithBody(files)
+	silent := *pass
+	silent.Report = func(analysis.Diagnostic) {}
+	localSymbols := rs[pass.Pkg.Path()]
+	for _, f := range files {
+		for _, sym := range findLinknames(&silent, f) {
+			sig, ok := localSymbols[sym.local]
+			if !ok || bodies[sym.local] {
+				continue
+			}
+			remotePackage, remoteName := splitImportPath(pass.Pkg, sym.remote)
+			if remotePackage == pass.Pkg.Path() {
+				localSymbols[remoteName] = sig
+			}
+		}
+	}
+}
+
+// recordPushes adds to rs only push definitions from files, each under its
+// remote package. A linkname on a function with a body pushes it as the remote
+// symbol, in this package or another, and a linkname on a body-less function
+// pulls the remote symbol and adds nothing.
 func recordPushes(pass *analysis.Pass, files []*ast.File, rs ResolvedSymbols) {
 	bodies := functionsWithBody(files)
 	silent := *pass
@@ -76,13 +102,38 @@ func splitImportPath(pkg *types.Package, symbol string) (packagePath, name strin
 		}
 	}
 	if slash == 0 {
-		return splitSymbol(pkg, symbol)
+		packagePath, name = splitSymbol(pkg, symbol)
+		return unescapePackagePrefix(packagePath), name
 	}
 	dot := strings.Index(symbol[slash:], ".")
 	if dot < 0 {
 		return pkg.Path(), symbol
 	}
-	return symbol[:slash+dot], symbol[slash+dot+1:]
+	return unescapePackagePrefix(symbol[:slash+dot]), symbol[slash+dot+1:]
+}
+
+func unescapePackagePrefix(path string) string {
+	if !strings.Contains(path, "%") {
+		return path
+	}
+	out := make([]byte, 0, len(path))
+	for i := 0; i < len(path); {
+		if path[i] != '%' {
+			out = append(out, path[i])
+			i++
+			continue
+		}
+		if i+2 >= len(path) {
+			return path
+		}
+		b, err := strconv.ParseUint(path[i+1:i+3], 16, 8)
+		if err != nil {
+			return path
+		}
+		out = append(out, byte(b))
+		i += 3
+	}
+	return string(out)
 }
 
 // splitAtReachablePackage returns the longest reachable package path that
