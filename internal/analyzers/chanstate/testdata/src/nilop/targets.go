@@ -83,3 +83,24 @@ func madeTarget(m map[int]int) {
 	ch <- 1
 	m[<-ch] = 1
 }
+
+func selectTargetDisabledByNilSource() {
+	var index, source chan int
+	m := map[int]int{}
+	select {
+	case m[<-index] = <-source:
+	default:
+	}
+	_ = m
+}
+
+func destinationInitializer(ch *chan int) []chan int {
+	*ch = make(chan int, 1)
+	*ch <- 0
+	return []chan int{make(chan int, 1)}
+}
+
+func destinationInitializesBeforeReceive() {
+	var ch chan int
+	destinationInitializer(&ch)[<-ch] <- 1
+}

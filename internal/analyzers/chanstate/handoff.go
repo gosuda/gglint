@@ -66,7 +66,7 @@ func (w *handWalker) spawnStmt(s ast.Stmt) (res, handled bool) {
 	case *ast.DeferStmt:
 		return w.expr(s.Call, true), true
 	case *ast.SendStmt:
-		return w.expr(s.Value, true), true
+		return w.expr(s.Chan, false) || w.expr(s.Value, true), true
 	}
 	return false, false
 }

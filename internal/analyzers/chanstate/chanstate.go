@@ -2,6 +2,7 @@ package chanstate
 
 import (
 	"go/ast"
+	"go/token"
 	"go/types"
 
 	"golang.org/x/tools/go/analysis"
@@ -46,7 +47,7 @@ const (
 
 func runNilop(pass *analysis.Pass) (any, error) {
 	each(pass, func(pass *analysis.Pass, fn ast.Node, g *flow.Graph) {
-		sel := selectTargets(fn)
+		sel := selectTargets(pass.TypesInfo, fn)
 		ctx := newFnCtx(pass.TypesInfo, fn)
 		ranges := chanRanges(pass.TypesInfo, fn)
 		scope := newMachineScope(pass, fn, g, reportNilop, sel)
@@ -78,7 +79,7 @@ func reportNilop(pass *analysis.Pass, op chanOp, s chanState) {
 
 func runDoubleclose(pass *analysis.Pass) (any, error) {
 	each(pass, func(pass *analysis.Pass, fn ast.Node, g *flow.Graph) {
-		sel := selectTargets(fn)
+		sel := selectTargets(pass.TypesInfo, fn)
 		ctx := newFnCtx(pass.TypesInfo, fn)
 		scope := newMachineScope(pass, fn, g, reportDoubleclose, sel)
 		for _, k := range chanLocalsWith(ctx) {
@@ -96,7 +97,7 @@ func reportDoubleclose(pass *analysis.Pass, op chanOp, s chanState) {
 
 func runSendafterclose(pass *analysis.Pass) (any, error) {
 	each(pass, func(pass *analysis.Pass, fn ast.Node, g *flow.Graph) {
-		sel := selectTargets(fn)
+		sel := selectTargets(pass.TypesInfo, fn)
 		ctx := newFnCtx(pass.TypesInfo, fn)
 		scope := newMachineScope(pass, fn, g, reportSendafterclose, sel)
 		for _, k := range chanLocalsWith(ctx) {
@@ -384,6 +385,37 @@ func senderLits(info *types.Info, loop ast.Stmt, k flow.Key) map[*ast.FuncLit]bo
 	return out
 }
 
+func addSelectComm(sites selectSites, info *types.Info, fn ast.Node, sel *ast.SelectStmt, clause ast.Stmt) {
+	cc, ok := clause.(*ast.CommClause)
+	if !ok || cc.Comm == nil {
+		return
+	}
+	sites.headers[cc.Comm] = sel
+	assign, ok := cc.Comm.(*ast.AssignStmt)
+	if !ok {
+		return
+	}
+	sites.targets[assign.Lhs[0]] = assign
+	if disabledReceiveTarget(info, fn, assign) {
+		sites.disabled[assign] = true
+	}
+}
+
+func disabledReceiveTarget(info *types.Info, fn ast.Node, assign *ast.AssignStmt) bool {
+	if len(assign.Rhs) != 1 {
+		return false
+	}
+	recv, ok := ast.Unparen(assign.Rhs[0]).(*ast.UnaryExpr)
+	if !ok || recv.Op != token.ARROW {
+		return false
+	}
+	key, ok := flow.KeyOf(info, recv.X)
+	if !ok || !localKey(info, fn, key) || handsOnWith(info, fn, key, spawnLits(info, fn)) {
+		return false
+	}
+	return nilVar(info, fn, key)
+}
+
 func each(pass *analysis.Pass, do func(*analysis.Pass, ast.Node, *flow.Graph)) {
 	for cur := range inspection.Of(pass).Root().Preorder((*ast.FuncDecl)(nil), (*ast.FuncLit)(nil)) {
 		fn := cur.Node()
@@ -479,26 +511,20 @@ func (v machineVisitor) visitEach(n ast.Node, s chanState) {
 // and only the first assignment target in the chosen case. Use that target
 // as the site for evaluating both left operands and recording their writes.
 type selectSites struct {
-	headers map[ast.Stmt]*ast.SelectStmt
-	targets map[ast.Expr]*ast.AssignStmt
+	headers  map[ast.Stmt]*ast.SelectStmt
+	targets  map[ast.Expr]*ast.AssignStmt
+	disabled map[*ast.AssignStmt]bool
 }
 
-func selectTargets(fn ast.Node) selectSites {
-	out := selectSites{headers: map[ast.Stmt]*ast.SelectStmt{}, targets: map[ast.Expr]*ast.AssignStmt{}}
+func selectTargets(info *types.Info, fn ast.Node) selectSites {
+	out := selectSites{headers: map[ast.Stmt]*ast.SelectStmt{}, targets: map[ast.Expr]*ast.AssignStmt{}, disabled: map[*ast.AssignStmt]bool{}}
 	ast.Inspect(fn, func(n ast.Node) bool {
 		sel, ok := n.(*ast.SelectStmt)
 		if !ok {
 			return true
 		}
 		for _, c := range sel.Body.List {
-			cc, ok := c.(*ast.CommClause)
-			if !ok || cc.Comm == nil {
-				continue
-			}
-			out.headers[cc.Comm] = sel
-			if assign, ok := cc.Comm.(*ast.AssignStmt); ok {
-				out.targets[assign.Lhs[0]] = assign
-			}
+			addSelectComm(out, info, fn, sel, c)
 		}
 		return true
 	})

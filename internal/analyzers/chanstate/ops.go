@@ -31,13 +31,15 @@ type chanOp struct {
 }
 
 type opWalker struct {
-	info *types.Info
-	key  flow.Key
-	out  []chanOp
+	info           *types.Info
+	key            flow.Key
+	sites          selectSites
+	disabledTarget bool
+	out            []chanOp
 }
 
 func opsOf(info *types.Info, n ast.Node, k flow.Key, sites selectSites) []chanOp {
-	w := &opWalker{info: info, key: k}
+	w := &opWalker{info: info, key: k, sites: sites}
 	switch n := n.(type) {
 	case ast.Stmt:
 		if sel := sites.headers[n]; sel != nil {
@@ -50,7 +52,7 @@ func opsOf(info *types.Info, n ast.Node, k flow.Key, sites selectSites) []chanOp
 		w.valueSpec(n)
 	case ast.Expr:
 		if assign := sites.targets[n]; assign != nil {
-			w.receiveTargets(assign)
+			w.receiveTargets(assign, sites.disabled[assign])
 		} else {
 			w.expr(n)
 		}
@@ -134,7 +136,7 @@ func (w *opWalker) clauses(s ast.Stmt) {
 		w.stmts(s.Body)
 	case *ast.CommClause:
 		if assign, ok := s.Comm.(*ast.AssignStmt); ok {
-			w.receiveTargets(assign)
+			w.receiveTargets(assign, w.sites.disabled[assign])
 		}
 		w.stmts(s.Body)
 	case *ast.BlockStmt:
@@ -201,8 +203,10 @@ func (w *opWalker) assign(s *ast.AssignStmt) {
 	w.writes(s)
 }
 
-func (w *opWalker) receiveTargets(s *ast.AssignStmt) {
+func (w *opWalker) receiveTargets(s *ast.AssignStmt, disabled bool) {
+	w.disabledTarget = disabled
 	w.exprs(s.Lhs)
+	w.disabledTarget = false
 	w.writes(s)
 }
 
@@ -340,7 +344,7 @@ func (w *opWalker) sliceExpr(x *ast.SliceExpr) {
 func (w *opWalker) unary(x *ast.UnaryExpr, sel *ast.SelectStmt) {
 	if x.Op == token.ARROW {
 		if k, ok := flow.KeyOf(w.info, x.X); ok && w.match(k) {
-			w.out = append(w.out, chanOp{Kind: opRecv, Key: k, InSelect: sel != nil, Sel: sel, Pos: x.Pos(), Expr: x})
+			w.out = append(w.out, chanOp{Kind: opRecv, Key: k, InSelect: sel != nil || w.disabledTarget, Sel: sel, Pos: x.Pos(), Expr: x})
 			return
 		}
 	}
