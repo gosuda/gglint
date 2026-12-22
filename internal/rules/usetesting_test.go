@@ -221,6 +221,40 @@ func TestFiles(parent *testT) {
 	}
 }
 
+func TestUsetestingUsesParentForDeferredClosure(t *testing.T) {
+	t.Parallel()
+	const src = `package p
+
+import (
+	"os"
+	"testing"
+)
+
+func TestReport(parent *testing.T) {
+	var later func()
+	parent.Run("setup", func(child *testing.T) {
+		later = func() {
+			_, _ = os.CreateTemp("", "report")
+		}
+	})
+	parent.Run("use", func(child *testing.T) {
+		later()
+	})
+}
+`
+	var texts []string
+	for _, d := range analyzeUsetestingSrc(t, src) {
+		for _, fix := range d.SuggestedFixes {
+			for _, edit := range fix.TextEdits {
+				texts = append(texts, string(edit.NewText))
+			}
+		}
+	}
+	if len(texts) != 1 || texts[0] != "parent.TempDir()" {
+		t.Fatalf("edits %v, want one parent.TempDir replacement", texts)
+	}
+}
+
 func TestUsetestingKeepsFixForDirectSubtest(t *testing.T) {
 	t.Parallel()
 	src := "package p\n\nimport (\n\t\"os\"\n\t\"testing\"\n)\n\nfunc TestOuter(t *testing.T) {\n\tt.Run(\"x\", func(t *testing.T) {\n\t\t_, _ = os.CreateTemp(\"\", \"x\")\n\t})\n}\n"

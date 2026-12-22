@@ -107,10 +107,21 @@ func usableTestParam(pass *analysis.Pass, cur inspector.Cursor, dir *ast.BasicLi
 	if len(visible) == 0 {
 		return nil
 	}
-	if createTempFileDiscarded(cur) {
+	if createTempFileDiscarded(cur) && !insideNestedFunction(pass.TypesInfo, cur) {
 		return visible[0]
 	}
 	return visible[len(visible)-1]
+}
+
+// insideNestedFunction reports whether creation happens below a closure inside
+// the nearest test callback. That closure can outlive a subtest and call its
+// captured parameter after the subtest's cleanup can no longer run.
+func insideNestedFunction(info *types.Info, cur inspector.Cursor) bool {
+	for fn := range cur.Enclosing((*ast.FuncDecl)(nil), (*ast.FuncLit)(nil)) {
+		field := firstParam(fn.Node())
+		return field == nil || !isTestParamType(info.TypeOf(field.Type))
+	}
+	return false
 }
 
 func createTempFileDiscarded(cur inspector.Cursor) bool {
