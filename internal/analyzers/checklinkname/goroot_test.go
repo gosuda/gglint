@@ -171,3 +171,29 @@ func Export(n int) int { return n }
 		t.Errorf("rs[p][Export] = %q, %t; want the exported pull target signature", got, ok)
 	}
 }
+
+func TestRecordPushesRejectsBodilessExportedPullTarget(t *testing.T) {
+	t.Parallel()
+	const src = `package p
+
+//go:linkname Export q.target
+func Export(n int) int
+
+//go:linkname pull p.Export
+func pull(n int) int
+`
+	fset := token.NewFileSet()
+	f, err := parser.ParseFile(fset, "p.go", src, parser.ParseComments)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pkg, err := new(types.Config).Check("p", fset, []*ast.File{f}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rs := findAllSymbols(pkg)
+	recordPushes(&analysis.Pass{Pkg: pkg}, []*ast.File{f}, rs)
+	if got, ok := rs["p"]["Export"]; ok {
+		t.Errorf("rs[p][Export] = %q; want absent, the exported declaration pulls q.target", got)
+	}
+}

@@ -70,7 +70,7 @@ func collectPushes(pass *analysis.Pass, files []*ast.File, original, exported ma
 	for _, f := range files {
 		for _, sym := range findLinknames(&silent, f) {
 			if !bodies[sym.local] {
-				recordExportedPullTarget(pass, exported, sym)
+				recordExportedPullTarget(pass, exported, sym, bodies)
 				continue
 			}
 			sig, ok := original[sym.local]
@@ -87,13 +87,13 @@ func collectPushes(pass *analysis.Pass, files []*ast.File, original, exported ma
 // recordExportedPullTarget records a same-package exported function that a
 // body-less linkname pulls. findAllSymbols omits exported functions to keep
 // facts small; this adds only the targets resolution needs.
-func recordExportedPullTarget(pass *analysis.Pass, exported map[string]string, sym linknameSymbols) {
+func recordExportedPullTarget(pass *analysis.Pass, exported map[string]string, sym linknameSymbols, bodies map[string]bool) {
 	remotePackage, remoteName := splitImportPath(pass.Pkg, sym.remote)
 	if remotePackage != pass.Pkg.Path() {
 		return
 	}
 	obj, ok := pass.Pkg.Scope().Lookup(remoteName).(*types.Func)
-	if !ok || !obj.Exported() {
+	if !ok || !obj.Exported() || !bodies[remoteName] {
 		return
 	}
 	sig, _ := simplifyType(obj.Type(), 4)
