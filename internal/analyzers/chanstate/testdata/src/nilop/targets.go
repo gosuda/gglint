@@ -104,3 +104,9 @@ func destinationInitializesBeforeReceive() {
 	var ch chan int
 	destinationInitializer(&ch)[<-ch] <- 1
 }
+
+func lenOfNilChannelDoesNotHandoff() {
+	var ch chan int
+	make(chan int, len(ch)+1) <- 1
+	<-ch // want "ch is declared and never made"
+}

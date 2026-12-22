@@ -285,16 +285,19 @@ func (w *handWalker) call(c *ast.CallExpr, esc bool) bool {
 	if _, ok := closeKey(w.info, c); ok {
 		return w.expr(c.Args[0], false)
 	}
-	if w.plain(c) {
+	if w.lenCap(c) {
+		return w.expr(c.Fun, esc) || w.exprs(c.Args, false)
+	}
+	if w.info.Types[c.Fun].IsType() {
 		return w.expr(c.Fun, esc) || w.exprs(c.Args, esc)
 	}
 	return w.expr(c.Fun, esc) || w.exprs(c.Args, true)
 }
 
-func (w *handWalker) plain(c *ast.CallExpr) bool {
-	if w.info.Types[c.Fun].IsType() {
-		return true
-	}
+// lenCap reports whether c is the len or cap builtin. These builtins read a
+// length; they do not hand their operand to another operation even when the
+// value they help construct escapes.
+func (w *handWalker) lenCap(c *ast.CallExpr) bool {
 	id, ok := ast.Unparen(c.Fun).(*ast.Ident)
 	if !ok || (id.Name != "len" && id.Name != "cap") {
 		return false
