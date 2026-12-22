@@ -6,6 +6,15 @@ import (
 	"io"
 )
 
+type splitScanner struct {
+	*bufio.Reader
+	tokens io.ByteScanner
+}
+
+func (s *splitScanner) ReadByte() (byte, error) {
+	return s.tokens.ReadByte()
+}
+
 func discardOnFailure(r *bufio.Reader) error {
 	_, err := r.Peek(2)
 	if err != nil {
@@ -144,4 +153,30 @@ func discardMutablePattern(r *bufio.Reader) error {
 		return nil
 	}
 	return err
+}
+
+func discardAfterReversedLen(r *bufio.Reader) error {
+	buf, err := r.Peek(4)
+	if 2 <= len(buf) {
+		r.Discard(2)
+		return nil
+	}
+	return err
+}
+
+func discardAfterReversedLenFalse(r *bufio.Reader) error {
+	buf, err := r.Peek(4)
+	if 2 > len(buf) {
+		return err
+	}
+	r.Discard(2)
+	return nil
+}
+
+func unreadPromotedMismatch(s *splitScanner) error {
+	if _, err := s.ReadByte(); err == nil {
+		s.UnreadByte() // want "the error of s.UnreadByte is dropped"
+		return nil
+	}
+	return nil
 }

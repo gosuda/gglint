@@ -68,6 +68,56 @@ type readRequirement struct {
 	count  int64
 }
 
+func methodReceiverKey(info *types.Info, sel *ast.SelectorExpr) (flow.Key, bool) {
+	key, ok := flow.KeyOf(info, sel.X)
+	if !ok {
+		return flow.Key{}, false
+	}
+	selection := info.Selections[sel]
+	if selection == nil || selection.Kind() != types.MethodVal {
+		return flow.Key{}, false
+	}
+	path, ok := embeddedFieldPath(selection.Recv(), selection.Index())
+	if !ok {
+		return flow.Key{}, false
+	}
+	if path != "" {
+		key.Path += "." + path
+	}
+	return key, true
+}
+
+func embeddedFieldPath(recv types.Type, index []int) (string, bool) {
+	if len(index) <= 1 {
+		return "", true
+	}
+	path := ""
+	typ := recv
+	for _, i := range index[:len(index)-1] {
+		st, ok := derefType(typ).Underlying().(*types.Struct)
+		if !ok || i < 0 || i >= st.NumFields() {
+			return "", false
+		}
+		field := st.Field(i)
+		if path != "" {
+			path += "."
+		}
+		path += field.Name()
+		typ = field.Type()
+	}
+	return path, true
+}
+
+func derefType(typ types.Type) types.Type {
+	for {
+		ptr, ok := types.Unalias(typ).(*types.Pointer)
+		if !ok {
+			return typ
+		}
+		typ = ptr.Elem()
+	}
+}
+
 const peekMethod = "Peek"
 
 func readBefore(pass *analysis.Pass, call *ast.CallExpr) (readRequirement, bool) {
@@ -75,7 +125,7 @@ func readBefore(pass *analysis.Pass, call *ast.CallExpr) (readRequirement, bool)
 	if !ok || pass.TypesInfo.Selections[sel] == nil {
 		return readRequirement{}, false
 	}
-	key, ok := flow.KeyOf(pass.TypesInfo, sel.X)
+	key, ok := methodReceiverKey(pass.TypesInfo, sel)
 	if !ok {
 		return readRequirement{}, false
 	}
@@ -159,7 +209,7 @@ func (r readRequirement) matches(pass *analysis.Pass, as *ast.AssignStmt) bool {
 	if !ok || sel.Sel.Name != r.method {
 		return false
 	}
-	key, ok := flow.KeyOf(pass.TypesInfo, sel.X)
+	key, ok := methodReceiverKey(pass.TypesInfo, sel)
 	return ok && key == r.recv && r.matchesCount(pass, call.Args)
 }
 
@@ -216,13 +266,40 @@ func enoughBytes(pass *analysis.Pass, cond ast.Expr, truth bool, buf *types.Var,
 		return matchesBytes(pass, e.Args[0], e.Args[1], buf, need) ||
 			matchesBytes(pass, e.Args[1], e.Args[0], buf, need)
 	case *ast.BinaryExpr:
-		if !isBufLen(pass, e.X, buf) {
+		op, operand, ok := bufferComparison(pass, e, buf)
+		if !ok {
 			return false
 		}
-		n, ok := constIntArg(pass, e.Y)
-		return ok && sufficientSize(e.Op, truth, n, need)
+		n, ok := constIntArg(pass, operand)
+		return ok && sufficientSize(op, truth, n, need)
 	}
 	return false
+}
+
+func bufferComparison(pass *analysis.Pass, expr *ast.BinaryExpr, buf *types.Var) (token.Token, ast.Expr, bool) {
+	if isBufLen(pass, expr.X, buf) {
+		return expr.Op, expr.Y, true
+	}
+	if isBufLen(pass, expr.Y, buf) {
+		return reverseComparison(expr.Op), expr.X, true
+	}
+	return token.ILLEGAL, nil, false
+}
+
+func reverseComparison(op token.Token) token.Token {
+	if op == token.LSS {
+		return token.GTR
+	}
+	if op == token.LEQ {
+		return token.GEQ
+	}
+	if op == token.GTR {
+		return token.LSS
+	}
+	if op == token.GEQ {
+		return token.LEQ
+	}
+	return op
 }
 
 func sufficientSize(op token.Token, truth bool, n, need int64) bool {
