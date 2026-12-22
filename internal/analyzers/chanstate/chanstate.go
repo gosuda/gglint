@@ -2,6 +2,7 @@ package chanstate
 
 import (
 	"go/ast"
+	"go/token"
 	"go/types"
 
 	"golang.org/x/tools/go/analysis"
@@ -14,11 +15,11 @@ import (
 
 func Analyzers() []*analysis.Analyzer {
 	return []*analysis.Analyzer{
-		mk("nilop", "reports nil-channel ops in the declaring function; select cases and literals are not reported", runNilop),
+		mk("nilop", "reports nil-channel operations in the declaring function, including eager select operands but excluding selectable communications and literals", runNilop),
 		mk("doubleclose", "reports a close of an owned channel already closed on every path to it; silent for a non-local channel or one handed to other code; after a deferred or spawned close or a literal mention; after an assignment or a close on only one branch", runDoubleclose),
 		mk("sendafterclose", "reports a send to an owned channel closed on every path; select sends are not reported", runSendafterclose),
 		mk("selfdeadlock", "reports a send and a receive, in either order, outside select on an owned unbuffered channel no literal mentions; code after a return is checked like live code", runSelfdeadlock),
-		mk("rangeunclosed", "reports a range over an owned made channel no code closes with no loop exit; silent for a field, parameter, call result, copy, or reassigned channel, for a channel handed to other code, for a spawned exit call, and for a loop body that breaks, returns, continues outward, or gotos out", runRangeunclosed),
+		mk("rangeunclosed", "reports an exit-free range over an owned channel with no close that can run in time", runRangeunclosed),
 		mk("orphansend", "reports a spawned send on an owned unbuffered channel drained only by a select that returns elsewhere; silent for a buffered, copied, handed-off, or elsewhere-drained channel, for zero or many receives or a receive outside select, for a select with no returning other case, and for sends in select or outside a literal", runOrphansend),
 		mk("firstresult", "reports sends exceeding receives plus capacity; counts every receive site, so a one-branch leak is not reported. A function with a goto that jumps backward is not checked.", runFirstresult),
 	}
@@ -39,13 +40,14 @@ const (
 	msgSendafterclose = "%s is closed on every path to this send, which panics: send before the close"
 	msgSelfdeadlock   = "%s is unbuffered and both ends are in this goroutine, so this operation deadlocks: give it capacity 1, or hand one end to another goroutine"
 	msgRangeunclosed  = "no code closes %s, so this range never ends: close it when the senders finish"
+	msgRangeLateClose = "this function cannot close %s in time for the range to finish: close it when the senders finish"
 	msgOrphansend     = "when the parent returns through its other select case, this send on %s blocks forever and the goroutine leaks: give %s capacity 1, or select on the same cancellation in the sender"
 	msgFirstresult    = "this loop starts %d goroutines that send on %s, and at most %d values are received with capacity %d, so the others block forever: size the buffer to the fan-out, or receive in a loop"
 )
 
 func runNilop(pass *analysis.Pass) (any, error) {
 	each(pass, func(pass *analysis.Pass, fn ast.Node, g *flow.Graph) {
-		sel := selectTargets(fn)
+		sel := selectTargets(pass.TypesInfo, fn)
 		ctx := newFnCtx(pass.TypesInfo, fn)
 		ranges := chanRanges(pass.TypesInfo, fn)
 		scope := newMachineScope(pass, fn, g, reportNilop, sel)
@@ -77,7 +79,7 @@ func reportNilop(pass *analysis.Pass, op chanOp, s chanState) {
 
 func runDoubleclose(pass *analysis.Pass) (any, error) {
 	each(pass, func(pass *analysis.Pass, fn ast.Node, g *flow.Graph) {
-		sel := selectTargets(fn)
+		sel := selectTargets(pass.TypesInfo, fn)
 		ctx := newFnCtx(pass.TypesInfo, fn)
 		scope := newMachineScope(pass, fn, g, reportDoubleclose, sel)
 		for _, k := range chanLocalsWith(ctx) {
@@ -95,7 +97,7 @@ func reportDoubleclose(pass *analysis.Pass, op chanOp, s chanState) {
 
 func runSendafterclose(pass *analysis.Pass) (any, error) {
 	each(pass, func(pass *analysis.Pass, fn ast.Node, g *flow.Graph) {
-		sel := selectTargets(fn)
+		sel := selectTargets(pass.TypesInfo, fn)
 		ctx := newFnCtx(pass.TypesInfo, fn)
 		scope := newMachineScope(pass, fn, g, reportSendafterclose, sel)
 		for _, k := range chanLocalsWith(ctx) {
@@ -134,27 +136,20 @@ func runRangeunclosed(pass *analysis.Pass) (any, error) {
 	return nil, nil
 }
 
-func rangeunclosedCheck(pass *analysis.Pass, fn ast.Node, _ *flow.Graph) {
+func rangeunclosedCheck(pass *analysis.Pass, fn ast.Node, g *flow.Graph) {
 	info := pass.TypesInfo
 	ctx := newFnCtx(info, fn)
 	for _, r := range chanRanges(info, fn) {
-		k, ok := rangeUnclosedKeyCached(ctx, r)
-		if !ok {
+		k, ok := rangeKeyDeclFacts(ctx, r)
+		if !ok || rangeKeyClosedCached(ctx, r, k, g) {
 			continue
 		}
-		pass.Reportf(r.X.Pos(), msgRangeunclosed, chanName(k))
+		if len(ctx.facts.closes[k]) > 0 {
+			pass.Reportf(r.X.Pos(), msgRangeLateClose, chanName(k))
+		} else {
+			pass.Reportf(r.X.Pos(), msgRangeunclosed, chanName(k))
+		}
 	}
-}
-
-func rangeUnclosedKeyCached(ctx *fnCtx, r *ast.RangeStmt) (flow.Key, bool) {
-	k, ok := rangeKeyDeclFacts(ctx, r)
-	if !ok {
-		return flow.Key{}, false
-	}
-	if rangeKeyClosedCached(ctx, r, k) {
-		return flow.Key{}, false
-	}
-	return k, true
 }
 
 func rangeKeyDeclFacts(ctx *fnCtx, r *ast.RangeStmt) (flow.Key, bool) {
@@ -174,8 +169,8 @@ func rangeKeyDeclFacts(ctx *fnCtx, r *ast.RangeStmt) (flow.Key, bool) {
 	return k, true
 }
 
-func rangeKeyClosedCached(ctx *fnCtx, r *ast.RangeStmt, k flow.Key) bool {
-	if ctx.facts.isClosed(k) {
+func rangeKeyClosedCached(ctx *fnCtx, r *ast.RangeStmt, k flow.Key, g *flow.Graph) bool {
+	if ctx.facts.canClose(k, r, g) {
 		return true
 	}
 	if handsOnWith(ctx.info, ctx.fn, k, ctx.spawned) {
@@ -390,6 +385,37 @@ func senderLits(info *types.Info, loop ast.Stmt, k flow.Key) map[*ast.FuncLit]bo
 	return out
 }
 
+func addSelectComm(sites selectSites, info *types.Info, fn ast.Node, sel *ast.SelectStmt, clause ast.Stmt) {
+	cc, ok := clause.(*ast.CommClause)
+	if !ok || cc.Comm == nil {
+		return
+	}
+	sites.headers[cc.Comm] = sel
+	assign, ok := cc.Comm.(*ast.AssignStmt)
+	if !ok {
+		return
+	}
+	sites.targets[assign.Lhs[0]] = assign
+	if disabledReceiveTarget(info, fn, assign) {
+		sites.disabled[assign] = true
+	}
+}
+
+func disabledReceiveTarget(info *types.Info, fn ast.Node, assign *ast.AssignStmt) bool {
+	if len(assign.Rhs) != 1 {
+		return false
+	}
+	recv, ok := ast.Unparen(assign.Rhs[0]).(*ast.UnaryExpr)
+	if !ok || recv.Op != token.ARROW {
+		return false
+	}
+	key, ok := flow.KeyOf(info, recv.X)
+	if !ok || !localKey(info, fn, key) || handsOnWith(info, fn, key, spawnLits(info, fn)) {
+		return false
+	}
+	return nilVar(info, fn, key)
+}
+
 func each(pass *analysis.Pass, do func(*analysis.Pass, ast.Node, *flow.Graph)) {
 	for cur := range inspection.Of(pass).Root().Preorder((*ast.FuncDecl)(nil), (*ast.FuncLit)(nil)) {
 		fn := cur.Node()
@@ -412,11 +438,11 @@ type machineScope struct {
 	fn     ast.Node
 	graph  *flow.Graph
 	report func(*analysis.Pass, chanOp, chanState)
-	sel    map[ast.Node]bool
+	sel    selectSites
 	target map[ast.Node]bool
 }
 
-func newMachineScope(pass *analysis.Pass, fn ast.Node, g *flow.Graph, report func(*analysis.Pass, chanOp, chanState), sel map[ast.Node]bool) *machineScope {
+func newMachineScope(pass *analysis.Pass, fn ast.Node, g *flow.Graph, report func(*analysis.Pass, chanOp, chanState), sel selectSites) *machineScope {
 	return &machineScope{pass: pass, fn: fn, graph: g, report: report, sel: sel, target: rangeAssignTargets(fn)}
 }
 
@@ -432,7 +458,7 @@ type machineVisitor struct {
 	info     *types.Info
 	key      flow.Key
 	report   func(*analysis.Pass, chanOp, chanState)
-	inSelect map[ast.Node]bool
+	inSelect selectSites
 	memo     *machineMemo
 }
 
@@ -475,34 +501,30 @@ func (v machineVisitor) visitGo(g *ast.GoStmt, s chanState) bool {
 }
 
 func (v machineVisitor) visitEach(n ast.Node, s chanState) {
-	for _, op := range nodeOps(v.info, n, v.key, v.memo.ops) {
-		if v.inSelect[op.Expr] {
-			op.InSelect = true
-		}
+	for _, op := range v.nodeOps(n) {
 		v.report(v.pass, op, s)
 		s = stepOp(op, s)
 	}
 }
 
-func selectTargets(fn ast.Node) map[ast.Node]bool {
-	out := map[ast.Node]bool{}
+// The x/tools CFG puts the whole communication statement at select entry
+// and only the first assignment target in the chosen case. Use that target
+// as the site for evaluating both left operands and recording their writes.
+type selectSites struct {
+	headers  map[ast.Stmt]*ast.SelectStmt
+	targets  map[ast.Expr]*ast.AssignStmt
+	disabled map[*ast.AssignStmt]bool
+}
+
+func selectTargets(info *types.Info, fn ast.Node) selectSites {
+	out := selectSites{headers: map[ast.Stmt]*ast.SelectStmt{}, targets: map[ast.Expr]*ast.AssignStmt{}, disabled: map[*ast.AssignStmt]bool{}}
 	ast.Inspect(fn, func(n ast.Node) bool {
 		sel, ok := n.(*ast.SelectStmt)
 		if !ok {
 			return true
 		}
 		for _, c := range sel.Body.List {
-			cc, ok := c.(*ast.CommClause)
-			if !ok || cc.Comm == nil {
-				continue
-			}
-			out[cc.Comm] = true
-			ast.Inspect(cc.Comm, func(m ast.Node) bool {
-				if m != nil {
-					out[m] = true
-				}
-				return true
-			})
+			addSelectComm(out, info, fn, sel, c)
 		}
 		return true
 	})
