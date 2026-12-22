@@ -305,6 +305,7 @@ func diffPatch(ctx context.Context, root string, revisions ...string) (patchFile
 type diffHunk struct {
 	sourceStart, sourceCount int
 	destStart, destCount     int
+	sourceLines, destLines   []string
 }
 
 type filePatch struct {
@@ -380,7 +381,7 @@ func mapEditedLine(line int, edits []diffHunk) (hunk, bool) {
 		case line < sourceEnd:
 			offset := line - edit.sourceStart
 			if offset >= edit.destCount {
-				return hunk{}, false
+				return mapShortenedLine(edit, offset)
 			}
 			return hunk{edit.destStart + offset, 1}, true
 		default:
@@ -388,6 +389,33 @@ func mapEditedLine(line int, edits []diffHunk) (hunk, bool) {
 		}
 	}
 	return hunk{line + shift, 1}, true
+}
+
+func mapShortenedLine(edit diffHunk, offset int) (hunk, bool) {
+	if edit.destCount == 0 || offset >= len(edit.sourceLines) {
+		return hunk{}, false
+	}
+	needle := strings.TrimSpace(edit.sourceLines[offset])
+	for i, dest := range edit.destLines {
+		if i >= edit.destCount {
+			break
+		}
+		if contentSurvives(needle, strings.TrimSpace(dest)) {
+			return hunk{edit.destStart + i, 1}, true
+		}
+	}
+	return hunk{}, false
+}
+
+func contentSurvives(source, dest string) bool {
+	if source == "" {
+		return false
+	}
+	if strings.Contains(dest, source) {
+		return true
+	}
+	unjoined := strings.TrimRight(source, ",;")
+	return unjoined != "" && unjoined != source && strings.Contains(dest, unjoined)
 }
 
 func mergeHunks(input []hunk) []hunk {
@@ -455,7 +483,11 @@ func (p *patchParser) headerLine(raw []byte) error {
 }
 
 func (p *patchParser) hunkLine(raw []byte) error {
-	if p.current == nil || p.current.dest == "" || !bytes.HasPrefix(raw, []byte("@@ ")) {
+	if p.current == nil || p.current.dest == "" {
+		return nil
+	}
+	if !bytes.HasPrefix(raw, []byte("@@ ")) {
+		p.recordHunkContent(raw)
 		return nil
 	}
 	h, err := parseHunk(string(raw))
@@ -464,6 +496,24 @@ func (p *patchParser) hunkLine(raw []byte) error {
 	}
 	p.current.hunks = append(p.current.hunks, h)
 	return nil
+}
+
+func (p *patchParser) recordHunkContent(raw []byte) {
+	if len(p.current.hunks) == 0 || len(raw) < 2 {
+		return
+	}
+	h := &p.current.hunks[len(p.current.hunks)-1]
+	line := string(bytes.TrimSuffix(raw[1:], []byte("\n")))
+	switch raw[0] {
+	case '-':
+		if len(h.sourceLines) < h.sourceCount {
+			h.sourceLines = append(h.sourceLines, line)
+		}
+	case '+':
+		if len(h.destLines) < h.destCount {
+			h.destLines = append(h.destLines, line)
+		}
+	}
 }
 
 func (p *patchParser) setPath(raw []byte, prefix string, target *string) error {
@@ -517,7 +567,7 @@ func parseHunk(header string) (diffHunk, error) {
 	if err != nil {
 		return diffHunk{}, err
 	}
-	return diffHunk{sourceStart, sourceCount, destStart, destCount}, nil
+	return diffHunk{sourceStart: sourceStart, sourceCount: sourceCount, destStart: destStart, destCount: destCount}, nil
 }
 
 func hunkRange(field, prefix string) (start, count int, err error) {
