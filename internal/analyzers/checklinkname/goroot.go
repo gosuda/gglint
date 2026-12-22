@@ -34,10 +34,11 @@ func linknameFiles(pass *analysis.Pass, rs ResolvedSymbols) []*ast.File {
 // the remote symbol, in this package or another; the source name no longer
 // denotes a defined object-file symbol. A body-less function pulls the remote
 // symbol and adds nothing.
+type linknamePush struct {
+	local, remotePackage, remoteName, signature string
+}
+
 func recordPushes(pass *analysis.Pass, files []*ast.File, rs ResolvedSymbols) {
-	bodies := functionsWithBody(files)
-	silent := *pass
-	silent.Report = func(analysis.Diagnostic) {}
 	pkgPath := pass.Pkg.Path()
 	original := rs[pkgPath]
 	if original == nil {
@@ -45,24 +46,7 @@ func recordPushes(pass *analysis.Pass, files []*ast.File, rs ResolvedSymbols) {
 	}
 	exported := maps.Clone(original)
 	rs[pkgPath] = exported
-	type push struct {
-		local, remotePackage, remoteName, signature string
-	}
-	var pushes []push
-	for _, f := range files {
-		for _, sym := range findLinknames(&silent, f) {
-			if !bodies[sym.local] {
-				recordExportedPullTarget(pass, exported, sym)
-				continue
-			}
-			sig, ok := original[sym.local]
-			if !ok {
-				continue
-			}
-			remotePackage, remoteName := splitImportPath(pass.Pkg, sym.remote)
-			pushes = append(pushes, push{sym.local, remotePackage, remoteName, sig})
-		}
-	}
+	pushes := collectPushes(pass, files, original, exported)
 	for _, p := range pushes {
 		delete(exported, p.local)
 	}
@@ -76,6 +60,28 @@ func recordPushes(pass *analysis.Pass, files []*ast.File, rs ResolvedSymbols) {
 		}
 		target[p.remoteName] = p.signature
 	}
+}
+
+func collectPushes(pass *analysis.Pass, files []*ast.File, original, exported map[string]string) []linknamePush {
+	bodies := functionsWithBody(files)
+	silent := *pass
+	silent.Report = func(analysis.Diagnostic) {}
+	var pushes []linknamePush
+	for _, f := range files {
+		for _, sym := range findLinknames(&silent, f) {
+			if !bodies[sym.local] {
+				recordExportedPullTarget(pass, exported, sym)
+				continue
+			}
+			sig, ok := original[sym.local]
+			if !ok {
+				continue
+			}
+			remotePackage, remoteName := splitImportPath(pass.Pkg, sym.remote)
+			pushes = append(pushes, linknamePush{sym.local, remotePackage, remoteName, sig})
+		}
+	}
+	return pushes
 }
 
 // recordExportedPullTarget records a same-package exported function that a
