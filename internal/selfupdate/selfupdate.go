@@ -130,8 +130,8 @@ func download(ctx context.Context, cfg Config, tag string) ([]byte, error) {
 	if verr := cfg.verify(ctx, archive, asset, tag); verr != nil {
 		return nil, verr
 	}
-	if err := ctx.Err(); err != nil {
-		return nil, err
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return nil, ctxErr
 	}
 	bin, err := extract(archive)
 	if err != nil {
@@ -260,21 +260,21 @@ type installation struct {
 }
 
 func inspect(name string) (installation, error) {
-	path, err := filepath.EvalSymlinks(name)
+	resolved, err := filepath.EvalSymlinks(name)
 	if err != nil {
 		return installation{}, err
 	}
 	// Stat the open handle. On Windows a path-based Stat can fetch the
 	// file ID lazily, after a competing update replaced the file.
-	f, err := os.Open(path)
+	f, err := os.Open(resolved)
 	if err != nil {
 		return installation{}, err
 	}
 	info, err := f.Stat()
-	if err := errors.Join(err, f.Close()); err != nil {
-		return installation{}, err
+	if closeErr := errors.Join(err, f.Close()); closeErr != nil {
+		return installation{}, closeErr
 	}
-	return installation{name, path, info}, nil
+	return installation{name, resolved, info}, nil
 }
 
 func (old installation) replace(ctx context.Context, bin []byte) error {

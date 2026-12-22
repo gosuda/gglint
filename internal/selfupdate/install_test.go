@@ -10,7 +10,7 @@ import (
 	"testing"
 )
 
-func installerRelease(t *testing.T) (*httptest.Server, []byte) {
+func installerRelease(t *testing.T) (server *httptest.Server, binary []byte) {
 	t.Helper()
 	dir := t.TempDir()
 	const program = `package main
