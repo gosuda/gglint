@@ -2,6 +2,7 @@ package rules_test
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -233,6 +234,66 @@ func TestUsetestingKeepsFixForDirectSubtest(t *testing.T) {
 		return
 	}
 	t.Fatal("want one direct-subtest CreateTemp finding, got none")
+}
+
+func TestUsetestingAppliedParentFixReadsFileAfterSubtest(t *testing.T) {
+	t.Parallel()
+	const src = `package p
+
+import (
+	"os"
+	"testing"
+)
+
+func TestReport(parent *testing.T) {
+	var name string
+	parent.Run("generate", func(child *testing.T) {
+		f, err := os.CreateTemp("", "report")
+		if err != nil {
+			child.Fatal(err)
+		}
+		name = f.Name()
+		if err := f.Close(); err != nil {
+			child.Fatal(err)
+		}
+	})
+	data, err := os.ReadFile(name)
+	if err != nil {
+		parent.Fatal(err)
+	}
+	_ = data
+}
+`
+	dir := writeUsetestingSrc(t, src)
+	pkg := loadUsetestingPackage(t, dir)
+	var edits []analysis.TextEdit
+	for _, d := range analyzeUsetestingPkg(t, pkg) {
+		for _, fix := range d.SuggestedFixes {
+			edits = append(edits, fix.TextEdits...)
+		}
+	}
+	if len(edits) != 1 {
+		t.Fatalf("got %d edits, want one", len(edits))
+	}
+	edit := edits[0]
+	tf := pkg.Fset.File(edit.Pos)
+	fixed := src[:tf.Offset(edit.Pos)] + string(edit.NewText) + src[tf.Offset(edit.End):]
+	if !strings.Contains(fixed, "parent.TempDir()") {
+		t.Fatalf("fixed source does not use the parent cleanup owner: %s", fixed)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "p.go"), []byte("package p\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "p_test.go"), []byte(fixed), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.CommandContext(t.Context(), "go", "test", "-count=1", ".")
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), "GO111MODULE=on", "GOFLAGS=-mod=mod", "GOWORK=off", "GOPROXY=off", "GOTOOLCHAIN=local")
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("go test after applying the fix: %v\n%s", err, out)
+	}
 }
 
 func TestUsetestingUsesParentWhenPathOutlivesSubtest(t *testing.T) {
