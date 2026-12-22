@@ -149,7 +149,7 @@ linters:
         text: G204
         linters:
           - gosec
-      - path: internal/(config/load|vettool/engine|vettool/vettool)\.go
+      - path: internal/(cli/run|config/load|vettool/engine|vettool/vettool)\.go
         text: G304
         linters:
           - gosec

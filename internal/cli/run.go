@@ -230,7 +230,7 @@ func writeResolvedConfig(cfg config.Config) (string, error) {
 	data := cfg.Encode()
 	sum := sha256.Sum256(data)
 	path := filepath.Join(dir, "config-"+hex.EncodeToString(sum[:])+".json")
-	cached, err := os.ReadFile(path) //nolint:gosec // path is a sha256-derived cache file inside the user cache directory
+	cached, err := os.ReadFile(path)
 	switch {
 	case err == nil && bytes.Equal(cached, data):
 		return path, nil
