@@ -13,6 +13,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 )
 
 var (
@@ -271,7 +273,7 @@ func changedPaths(ctx context.Context, root, rev string) (changes, error) {
 		if err != nil {
 			return nil, err
 		}
-		return exact.mapToWorktree(worktree), nil
+		return exact.mapToWorktree(ctx, worktree, newLexicalContext(root, right)), nil
 	}
 	patch, err := diffPatch(ctx, root, tree)
 	if err != nil {
@@ -329,14 +331,14 @@ func (files patchFiles) changed() changes {
 	return paths
 }
 
-func (files patchFiles) mapToWorktree(worktree patchFiles) changes {
+func (files patchFiles) mapToWorktree(ctx context.Context, worktree patchFiles, lexical *lexicalContext) changes {
 	paths := make(changes)
 	for name, file := range files {
 		edit, ok := worktree[name]
 		if !ok {
 			edit = findRenameDestination(worktree, name)
 		}
-		mapped := mapSelectedLines(file.hunks, edit.hunks)
+		mapped := mapSelectedLines(ctx, file.hunks, edit.hunks, lexical, edit)
 		if len(mapped) != 0 {
 			paths[edit.dest] = mergeHunks(mapped)
 		}
@@ -344,7 +346,7 @@ func (files patchFiles) mapToWorktree(worktree patchFiles) changes {
 	return paths
 }
 
-func mapSelectedLines(selected, edits []diffHunk) []hunk {
+func mapSelectedLines(ctx context.Context, selected, edits []diffHunk, lexical *lexicalContext, editFile filePatch) []hunk {
 	var mapped []hunk
 	for _, selectedHunk := range selected {
 		if selectedHunk.destCount == 0 {
@@ -352,7 +354,7 @@ func mapSelectedLines(selected, edits []diffHunk) []hunk {
 		}
 		end := selectedHunk.destStart + selectedHunk.destCount
 		for line := selectedHunk.destStart; line < end; line++ {
-			if mappedLine, ok := mapEditedLine(line, edits); ok {
+			if mappedLine, ok := mapEditedLine(ctx, line, edits, lexical, editFile); ok {
 				mapped = append(mapped, mappedLine)
 			}
 		}
@@ -369,7 +371,7 @@ func findRenameDestination(worktree patchFiles, source string) filePatch {
 	return filePatch{dest: source}
 }
 
-func mapEditedLine(line int, edits []diffHunk) (hunk, bool) {
+func mapEditedLine(ctx context.Context, line int, edits []diffHunk, lexical *lexicalContext, editFile filePatch) (hunk, bool) {
 	shift := 0
 	for _, edit := range edits {
 		sourceEnd := edit.sourceStart + edit.sourceCount
@@ -382,8 +384,11 @@ func mapEditedLine(line int, edits []diffHunk) (hunk, bool) {
 			return hunk{line + shift, 1}, true
 		case line < sourceEnd:
 			offset := line - edit.sourceStart
+			if edit.sourceCount > edit.destCount {
+				return mapShortenedLine(ctx, edit, offset, lexical, editFile)
+			}
 			if offset >= edit.destCount {
-				return mapShortenedLine(edit, offset)
+				return hunk{}, false
 			}
 			return hunk{edit.destStart + offset, 1}, true
 		default:
@@ -393,7 +398,13 @@ func mapEditedLine(line int, edits []diffHunk) (hunk, bool) {
 	return hunk{line + shift, 1}, true
 }
 
-func mapShortenedLine(edit diffHunk, offset int) (hunk, bool) {
+type editMapping struct {
+	edit    diffHunk
+	lexical *lexicalContext
+	file    filePatch
+}
+
+func mapShortenedLine(ctx context.Context, edit diffHunk, offset int, lexical *lexicalContext, editFile filePatch) (hunk, bool) {
 	if edit.destCount == 0 || offset >= len(edit.sourceLines) {
 		return hunk{}, false
 	}
@@ -402,33 +413,42 @@ func mapShortenedLine(edit diffHunk, offset int) (hunk, bool) {
 		if i >= edit.destCount {
 			break
 		}
-		if contentSurvives(needle, strings.TrimSpace(dest)) {
+		if contentSurvives(ctx, needle, strings.TrimSpace(dest), editMapping{edit: edit, lexical: lexical, file: editFile}, offset, i) {
 			return hunk{edit.destStart + i, 1}, true
 		}
 	}
 	return hunk{}, false
 }
 
-func contentSurvives(source, dest string) bool {
+func contentSurvives(ctx context.Context, source, dest string, mapping editMapping, sourceOffset, destOffset int) bool {
+	if needle, rawOnly, ok := rawStringNeedle(ctx, mapping, sourceOffset); ok && rawOnly {
+		return rawStringNeedleInDest(needle, mapping, destOffset)
+	}
 	needles := scanContentTokens(source)
-	for len(needles) > 0 && (needles[len(needles)-1] == "," || needles[len(needles)-1] == ";") {
+	for len(needles) > 0 && (needles[len(needles)-1].text == "," || needles[len(needles)-1].text == ";") {
 		needles = needles[:len(needles)-1]
 	}
 	if len(needles) == 0 {
 		return false
 	}
-	if tokenSequenceContained(needles, scanContentTokens(dest)) {
+	haystack := scanContentTokens(dest)
+	if tokenSequenceContained(nonCommentTokens(needles), nonCommentTokens(haystack)) && commentsSurvive(commentTokens(needles), commentTokens(haystack)) {
 		return true
 	}
-	return rawStringContentSurvives(source, dest)
+	return rawStringContentSurvives(ctx, mapping, sourceOffset, destOffset)
 }
 
-func scanContentTokens(src string) []string {
+type contentToken struct {
+	text    string
+	comment bool
+}
+
+func scanContentTokens(src string) []contentToken {
 	fset := token.NewFileSet()
 	file := fset.AddFile("", fset.Base(), len(src))
 	var scan scanner.Scanner
 	scan.Init(file, []byte(src), nil, scanner.ScanComments)
-	var tokens []string
+	var tokens []contentToken
 	for {
 		_, tok, lit := scan.Scan()
 		if tok == token.EOF {
@@ -437,15 +457,50 @@ func scanContentTokens(src string) []string {
 		if tok == token.ILLEGAL || (tok == token.SEMICOLON && lit == "\n") {
 			continue
 		}
-		if lit != "" {
-			tokens = append(tokens, lit)
-		} else {
-			tokens = append(tokens, tok.String())
+		text := lit
+		if text == "" {
+			text = tok.String()
 		}
+		tokens = append(tokens, contentToken{text: text, comment: tok == token.COMMENT})
 	}
 }
 
+func nonCommentTokens(tokens []contentToken) []string {
+	out := make([]string, 0, len(tokens))
+	for _, tok := range tokens {
+		if !tok.comment {
+			out = append(out, tok.text)
+		}
+	}
+	return out
+}
+
+func commentTokens(tokens []contentToken) []string {
+	out := make([]string, 0, len(tokens))
+	for _, tok := range tokens {
+		if tok.comment {
+			out = append(out, tok.text)
+		}
+	}
+	return out
+}
+
+func commentsSurvive(needles, haystack []string) bool {
+	remaining := slices.Clone(haystack)
+	for _, needle := range needles {
+		at := slices.Index(remaining, needle)
+		if at < 0 {
+			return false
+		}
+		remaining = slices.Delete(remaining, at, at+1)
+	}
+	return true
+}
+
 func tokenSequenceContained(needles, haystack []string) bool {
+	if len(needles) == 0 {
+		return true
+	}
 	for start := range haystack {
 		at := 0
 		for at < len(needles) && start+at < len(haystack) && haystack[start+at] == needles[at] {
@@ -458,36 +513,198 @@ func tokenSequenceContained(needles, haystack []string) bool {
 	return false
 }
 
-func rawStringContentSurvives(source, dest string) bool {
-	if !strings.Contains(source, "`") && !strings.Contains(dest, "`") {
-		return false
-	}
-	needle := strings.Trim(source, " \t`")
-	if needle == "" {
-		return false
-	}
-	return containsTokenText(dest, needle)
+type rawStringSpan struct {
+	start, end int
 }
 
-func containsTokenText(text, needle string) bool {
+type lexicalContext struct {
+	root   string
+	right  string
+	source map[string]lexicalFile
+	dest   map[string]lexicalFile
+}
+
+type lexicalFile struct {
+	lines   []string
+	offsets []int
+	spans   []rawStringSpan
+	ok      bool
+}
+
+func newLexicalContext(root, right string) *lexicalContext {
+	return &lexicalContext{
+		root:   root,
+		right:  right,
+		source: make(map[string]lexicalFile),
+		dest:   make(map[string]lexicalFile),
+	}
+}
+
+func newLexicalFile(data []byte, ok bool) lexicalFile {
+	lines := byteLines(data)
+	return lexicalFile{lines: lines, offsets: lineOffsets(lines), spans: rawStringSpans(lines), ok: ok}
+}
+
+func (l *lexicalContext) sourceFile(ctx context.Context, path string) lexicalFile {
+	if file, ok := l.source[path]; ok {
+		return file
+	}
+	data, err := gitOutput(ctx, l.root, "cat-file", "blob", l.right+":"+path)
+	file := newLexicalFile(data, err == nil)
+	l.source[path] = file
+	return file
+}
+
+func (l *lexicalContext) destFile(path string) lexicalFile {
+	if file, ok := l.dest[path]; ok {
+		return file
+	}
+	data, err := os.ReadFile(filepath.Join(l.root, filepath.FromSlash(path)))
+	file := newLexicalFile(data, err == nil)
+	l.dest[path] = file
+	return file
+}
+
+func byteLines(data []byte) []string {
+	return strings.Split(string(data), "\n")
+}
+
+func rawStringSpans(lines []string) []rawStringSpan {
+	src := strings.Join(lines, "\n")
+	fset := token.NewFileSet()
+	file := fset.AddFile("", fset.Base(), len(src))
+	var scan scanner.Scanner
+	scan.Init(file, []byte(src), nil, 0)
+	var spans []rawStringSpan
+	for {
+		pos, tok, lit := scan.Scan()
+		if tok == token.EOF {
+			return spans
+		}
+		if tok != token.STRING || !strings.HasPrefix(lit, "`") {
+			continue
+		}
+		start := file.Offset(pos)
+		end := len(src)
+		if closing := strings.IndexByte(src[start+1:], '`'); closing >= 0 {
+			end = start + closing + 2
+		}
+		spans = append(spans, rawStringSpan{start: start, end: end})
+	}
+}
+
+func lineOffsets(lines []string) []int {
+	offsets := make([]int, len(lines))
+	for i := 1; i < len(lines); i++ {
+		offsets[i] = offsets[i-1] + len(lines[i-1]) + 1
+	}
+	return offsets
+}
+
+func insideRawString(spans []rawStringSpan, start, length int) bool {
+	end := start + length
+	return slices.ContainsFunc(spans, func(span rawStringSpan) bool {
+		return span.start < start && end < span.end
+	})
+}
+
+func rawStringContentSurvives(ctx context.Context, mapping editMapping, sourceOffset, destOffset int) bool {
+	if mapping.lexical == nil || sourceOffset >= len(mapping.edit.sourceLines) || destOffset >= len(mapping.edit.destLines) {
+		return false
+	}
+	needle, _, ok := rawStringNeedle(ctx, mapping, sourceOffset)
+	if !ok {
+		return false
+	}
+	return rawStringNeedleInDest(needle, mapping, destOffset)
+}
+
+func rawStringNeedle(ctx context.Context, mapping editMapping, sourceOffset int) (needle string, rawOnly, ok bool) {
+	sourceLine := mapping.edit.sourceLines[sourceOffset]
+	sourceLineIndex := mapping.edit.sourceStart + sourceOffset - 1
+	sourceFile := mapping.lexical.sourceFile(ctx, mapping.file.source)
+	if !sourceFile.ok || !lineMatches(sourceFile.lines, sourceLineIndex, sourceLine) {
+		return "", false, false
+	}
+	needle, needleAt, ok := rawStringLineSegment(sourceFile, sourceLineIndex, sourceLine)
+	if !ok {
+		return "", false, false
+	}
+	sourceBase := sourceFile.offsets[sourceLineIndex]
+	if !insideRawString(sourceFile.spans, sourceBase+needleAt, len(needle)) {
+		return "", false, false
+	}
+	return needle, needleAt == 0 && len(needle) == len(sourceLine), true
+}
+
+func rawStringNeedleInDest(needle string, mapping editMapping, destOffset int) bool {
+	destLine := mapping.edit.destLines[destOffset]
+	destLineIndex := mapping.edit.destStart + destOffset - 1
+	destFile := mapping.lexical.destFile(mapping.file.dest)
+	if !destFile.ok || !lineMatches(destFile.lines, destLineIndex, destLine) {
+		return false
+	}
+	destBase := destFile.offsets[destLineIndex]
+	for _, at := range tokenTextIndexes(destLine, needle) {
+		if insideRawString(destFile.spans, destBase+at, len(needle)) {
+			return true
+		}
+	}
+	return false
+}
+
+func rawStringLineSegment(file lexicalFile, lineIndex int, line string) (segment string, offset int, ok bool) {
+	base := file.offsets[lineIndex]
+	end := base + len(line)
+	bestStart, bestEnd := -1, -1
+	for _, span := range file.spans {
+		start := max(span.start+1, base)
+		spanEnd := min(span.end-1, end)
+		if start < spanEnd && spanEnd-start > bestEnd-bestStart {
+			bestStart, bestEnd = start, spanEnd
+		}
+	}
+	if bestStart < 0 {
+		return "", 0, false
+	}
+	start := bestStart - base
+	return line[start : start+bestEnd-bestStart], start, true
+}
+
+func lineMatches(lines []string, index int, want string) bool {
+	return index >= 0 && index < len(lines) && lines[index] == want
+}
+
+func tokenTextIndexes(text, needle string) []int {
+	var out []int
 	for offset := 0; ; {
 		at := strings.Index(text[offset:], needle)
 		if at < 0 {
-			return false
+			return out
 		}
 		at += offset
-		before := at == 0 || !isTokenRune(rune(text[at-1]))
+		before := at == 0 || !isTokenRuneBefore(text, at)
 		afterAt := at + len(needle)
-		after := afterAt == len(text) || !isTokenRune(rune(text[afterAt]))
+		after := afterAt == len(text) || !isTokenRuneAt(text, afterAt)
 		if before && after {
-			return true
+			out = append(out, at)
 		}
 		offset = at + 1
 	}
 }
 
+func isTokenRuneBefore(text string, at int) bool {
+	r, _ := utf8.DecodeLastRuneInString(text[:at])
+	return isTokenRune(r)
+}
+
+func isTokenRuneAt(text string, at int) bool {
+	r, _ := utf8.DecodeRuneInString(text[at:])
+	return isTokenRune(r)
+}
+
 func isTokenRune(r rune) bool {
-	return r == '_' || '0' <= r && r <= '9' || 'a' <= r && r <= 'z' || 'A' <= r && r <= 'Z'
+	return r == '_' || unicode.IsLetter(r) || unicode.IsDigit(r)
 }
 
 func mergeHunks(input []hunk) []hunk {

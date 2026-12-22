@@ -251,6 +251,11 @@ func TestTwoDotRangeDropsIdentifierPrefixInShorterReplacement(t *testing.T) {
 
 func shortenedReplacementFindings(t *testing.T, base, right, joined string) []finding.Finding {
 	t.Helper()
+	return shortenedReplacementFindingsAtLine(t, base, right, joined, 4)
+}
+
+func shortenedReplacementFindingsAtLine(t *testing.T, base, right, joined string, line int) []finding.Finding {
+	t.Helper()
 	repo := committedRepo(t, map[string]string{"p.go": base})
 	path := filepath.Join(repo, "p.go")
 	writeFile(t, path, right)
@@ -260,7 +265,7 @@ func shortenedReplacementFindings(t *testing.T, base, right, joined string) []fi
 	if err != nil {
 		t.Fatal(err)
 	}
-	in := []finding.Finding{{Rule: "r", Pos: at(path, 4, 1)}}
+	in := []finding.Finding{{Rule: "r", Pos: at(path, line, 1)}}
 	return process(t, in, finding.Options{WorkDir: repo, NewFromRev: rev})
 }
 
@@ -305,6 +310,76 @@ func TestTwoDotRangeDropsNoncontiguousTokenMatch(t *testing.T) {
 	joined := "package p\n\nfunc f() {\n\tprintln(x + 1, y) // TODO: revisit output\n}\n"
 	if got := shortenedReplacementFindings(t, base, right, joined); len(got) != 0 {
 		t.Fatalf("kept diagnostic for split token sequence: %v", got)
+	}
+}
+
+func TestTwoDotRangeKeepsCompactedStatementWithInterveningComment(t *testing.T) {
+	t.Chdir(t.TempDir())
+	base := "package p\n\nfunc f() {\n\tregister(func() {\n\t\tprintln(1)\n\t\tpanic(\"ready\")\n\t})\n}\n"
+	right := strings.Replace(base, "ready", "TODO", 1)
+	joined := "package p\n\nfunc f() {\n\tregister(func() { println(1); panic(/* fallback */ \"TODO\") })\n}\n"
+	if got := shortenedReplacementFindings(t, base, right, joined); len(got) != 1 {
+		t.Fatalf("lost compacted diagnostic across an intervening comment: %v", got)
+	}
+}
+
+func TestTwoDotRangeDropsTrailingCommentDeletedFromCompactedStatement(t *testing.T) {
+	t.Chdir(t.TempDir())
+	base := "package p\n\nfunc f() {\n\tprintln(\n\t\t1,\n\t)\n}\n"
+	right := strings.Replace(base, "\t\t1,\n", "\t\t1, // TODO: fix the parser\n", 1)
+	joined := "package p\n\nfunc f() {\n\tprintln(1)\n}\n"
+	if got := shortenedReplacementFindings(t, base, right, joined); len(got) != 0 {
+		t.Fatalf("kept diagnostic whose trailing comment was deleted: %v", got)
+	}
+}
+
+func TestTwoDotRangeDropsStatementQuotedInRawString(t *testing.T) {
+	t.Chdir(t.TempDir())
+	base := "package p\n\nfunc f() {\n\tprintln(\n\t\t\"before\",\n\t)\n\tpanic(\"ready\")\n\tprintln(\n\t\t\"after\",\n\t)\n}\n"
+	right := strings.Replace(base, "ready", "TODO", 1)
+	joined := "package p\n\nfunc f() {\n\tprintln(\"before\")\n\tprintln(`panic(\"TODO\")`)\n\tprintln(\"after\")\n}\n"
+	if got := shortenedReplacementFindingsAtLine(t, base, right, joined, 5); len(got) != 0 {
+		t.Fatalf("kept diagnostic for a statement merely quoted in a raw string: %v", got)
+	}
+}
+
+func TestTwoDotRangeKeepsJoinedInteriorRawStringLine(t *testing.T) {
+	t.Chdir(t.TempDir())
+	base := "package p\n\nfunc f() {\n\tpanic(`\nbefore\nx\nafter\n`)\n}\n"
+	right := strings.Replace(base, "\nx\n", "\nx + y\n", 1)
+	joined := "package p\n\nfunc f() {\n\tpanic(`\nbefore x + y after\n`)\n}\n"
+	if got := shortenedReplacementFindingsAtLine(t, base, right, joined, 5); len(got) != 1 {
+		t.Fatalf("lost joined interior raw-string diagnostic: %v", got)
+	}
+}
+
+func TestTwoDotRangeDropsRawStringTextReusedAsCode(t *testing.T) {
+	t.Chdir(t.TempDir())
+	base := "package p\n\nfunc f() {\n\tprintln(`\npanic(\"ready\")\n`)\n}\n"
+	right := strings.Replace(base, "ready", "TODO", 1)
+	joined := "package p\n\nfunc f() {\n\tpanic(\"TODO\")\n}\n"
+	if got := shortenedReplacementFindings(t, base, right, joined); len(got) != 0 {
+		t.Fatalf("kept diagnostic for raw-string text reused as code: %v", got)
+	}
+}
+
+func TestTwoDotRangeDropsUnicodeIdentifierPrefixInRawString(t *testing.T) {
+	t.Chdir(t.TempDir())
+	base := "package p\n\nfunc f() {\n\tpanic(`\nLater\n`)\n}\n"
+	right := strings.Replace(base, "Later", "nom", 1)
+	joined := "package p\n\nfunc f() {\n\tpanic(`TODO: validate prénom`)\n}\n"
+	if got := shortenedReplacementFindings(t, base, right, joined); len(got) != 0 {
+		t.Fatalf("kept diagnostic for a Unicode identifier prefix: %v", got)
+	}
+}
+
+func TestTwoDotRangeDropsRawStringTextQuotedInComment(t *testing.T) {
+	t.Chdir(t.TempDir())
+	base := "package p\n\nfunc f() {\n\tpanic(`\nother\n`)\n}\n"
+	right := strings.Replace(base, "other", "x + y", 1)
+	joined := "package p\n\nfunc f() {\n\tpanic(\"done\") // TODO: revisit `x + y,`\n}\n"
+	if got := shortenedReplacementFindings(t, base, right, joined); len(got) != 0 {
+		t.Fatalf("kept diagnostic for raw-string text quoted in a comment: %v", got)
 	}
 }
 
