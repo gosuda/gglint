@@ -141,3 +141,32 @@ func TestNolintScopesIgnoreLineDirectives(t *testing.T) {
 		})
 	}
 }
+
+func TestNolintBetweenLabelAndStatementTargetsThatStatement(t *testing.T) {
+	t.Parallel()
+	e := newTestEngine(t, config.Config{Mode: config.Standard})
+	e.known["probe"], e.selected["probe"] = true, true
+	src := "package p\n" +
+		"func A() {\n" +
+		"retry:\n" +
+		"//nolint:probe // legacy\n" +
+		"print(\"legacy\")\n" +
+		"print(\"new\")\n" +
+		"}\n"
+	var got []string
+	pass := newPass(t, "/work/p/a.go", src, func(d analysis.Diagnostic) { got = append(got, d.Message) })
+	for _, message := range []string{"legacy", "new"} {
+		off := strings.Index(src, "print(\""+message+"\")")
+		pos := pass.Fset.File(pass.Files[0].FileStart).Pos(off)
+		d := analysis.Diagnostic{Pos: pos, Message: message}
+		if e.keep(pass, rules.Rule{Name: "probe"}, "", d) {
+			pass.Report(d)
+		}
+	}
+	if _, err := e.nolintAnalyzer(nil).Run(pass); err != nil {
+		t.Fatalf("run nolint: %v", err)
+	}
+	if want := []string{"new"}; !slices.Equal(got, want) {
+		t.Fatalf("reported %q, want %q", got, want)
+	}
+}

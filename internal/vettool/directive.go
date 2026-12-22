@@ -171,21 +171,32 @@ func nextNode(file *ast.File, after token.Pos) ast.Node {
 		if n == nil || n.Pos() >= after || n.End() <= after {
 			return false
 		}
-		switch x := n.(type) {
-		case *ast.File:
-			next = nextInList(x.Decls, after)
-		case *ast.BlockStmt:
-			next = nextInList(x.List, after)
-		case *ast.GenDecl:
-			if x.Lparen.IsValid() {
-				next = nextInList(x.Specs, after)
-			}
-		case *ast.FieldList:
-			next = nextInList(x.List, after)
+		if owner, ok := listOwner(n, after); ok {
+			next = owner
 		}
 		return true
 	})
 	return next
+}
+
+func listOwner(n ast.Node, after token.Pos) (ast.Node, bool) {
+	switch x := n.(type) {
+	case *ast.File:
+		return nextInList(x.Decls, after), true
+	case *ast.BlockStmt:
+		return nextInList(x.List, after), true
+	case *ast.LabeledStmt:
+		if x.Stmt.Pos() >= after {
+			return x.Stmt, true
+		}
+	case *ast.GenDecl:
+		if x.Lparen.IsValid() {
+			return nextInList(x.Specs, after), true
+		}
+	case *ast.FieldList:
+		return nextInList(x.List, after), true
+	}
+	return nil, false
 }
 
 func nextInList[N ast.Node](nodes []N, after token.Pos) ast.Node {
