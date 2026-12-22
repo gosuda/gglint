@@ -37,8 +37,7 @@ var asset string
 // receive
 const WireKey = "TOKEN" // receive
 
-var TOKEN = ` + "`TOKEN`" + ` /* café receive
-receive */
+var TOKEN = ` + "`TOKEN`" + ` /* café receive` + "\n" + `receive */
 `
 	const typo = "rec" + "ieve"
 	want := strings.ReplaceAll(sample, "TOKEN", typo)
