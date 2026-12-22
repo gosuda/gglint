@@ -83,8 +83,8 @@ func Fix(ctx context.Context, inv Invocation) (FixResult, error) {
 	}
 	// Units that do not stage fixes still report analyzer errors as JSON,
 	// even when the go command succeeds. Staging units emit no JSON.
-	if _, err := decodeJSON(out.stdout); err != nil {
-		return result, err
+	if _, decodeErr := decodeJSON(out.stdout); decodeErr != nil {
+		return result, decodeErr
 	}
 	_, sourceOnly := parseStderr(out.stderr, inv.WorkDir)
 	if out.failed && !sourceOnly {

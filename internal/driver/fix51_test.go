@@ -46,8 +46,8 @@ func TestApplyChecksBuildEligibility(t *testing.T) {
 				t.Fatal(err)
 			}
 			t.Cleanup(func() {
-				if err := pre.Close(); err != nil {
-					t.Error(err)
+				if closeErr := pre.Close(); closeErr != nil {
+					t.Error(closeErr)
 				}
 			})
 			if string(pre[tc.file].Bytes) != other {

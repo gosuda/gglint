@@ -31,12 +31,12 @@ func TestSnapshotReleasesSkippedDirectories(t *testing.T) {
 		t.Fatal(err)
 	}
 	writeGo(t, dir, "mixed/real.go", plainMain)
-	if err := os.Mkdir(filepath.Join(dir, "skipped"), 0o700); err != nil {
-		t.Fatal(err)
+	if mkdirErr := os.Mkdir(filepath.Join(dir, "skipped"), 0o700); mkdirErr != nil {
+		t.Fatal(mkdirErr)
 	}
 	for _, parent := range []string{"mixed", "skipped"} {
-		if err := os.Symlink(filepath.Join(dir, "mixed", "real.go"), filepath.Join(dir, parent, "link.go")); err != nil {
-			t.Fatal(err)
+		if linkErr := os.Symlink(filepath.Join(dir, "mixed", "real.go"), filepath.Join(dir, parent, "link.go")); linkErr != nil {
+			t.Fatal(linkErr)
 		}
 	}
 	files := []string{"mixed/link.go", "mixed/real.go", "skipped/link.go"}
