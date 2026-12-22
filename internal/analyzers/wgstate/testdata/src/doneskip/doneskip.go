@@ -301,3 +301,175 @@ func doneskipReportedPassedGroup(wg *sync.WaitGroup, stop bool) {
 	}()
 	wg.Wait()
 }
+
+func doneskipSilentFreshGroupArgument(disabled bool) {
+	var batch sync.WaitGroup
+	batch.Add(1)
+	go func(local *sync.WaitGroup) {
+		defer batch.Done()
+		if disabled {
+			return
+		}
+		local.Add(1)
+		defer local.Done()
+	}(new(sync.WaitGroup))
+	batch.Wait()
+}
+
+func doneskipSilentZeroCountOnReturn(enabled bool) {
+	var wg sync.WaitGroup
+	n := 0
+	if enabled {
+		n = 1
+	}
+	wg.Add(n)
+	go func() {
+		if !enabled {
+			return
+		}
+		wg.Done()
+	}()
+	wg.Wait()
+}
+
+func doneskipSilentSelfRegisteredPassedGroup(wg *sync.WaitGroup, enabled bool) {
+	go func() {
+		if !enabled {
+			return
+		}
+		wg.Add(1)
+		defer wg.Done()
+		work()
+	}()
+}
+
+func doneskipReportedMutatedCountGuard(enabled bool) {
+	var wg sync.WaitGroup
+	n := 0
+	if enabled {
+		n = 1
+	}
+	enabled = !enabled
+	wg.Add(n)
+	go func() {
+		if !enabled {
+			return // want "skips wg.Done"
+		}
+		wg.Done()
+	}()
+	wg.Wait()
+}
+
+func doneskipReportedUnrelatedCountGuard(stop, other bool) {
+	var wg sync.WaitGroup
+	n := 0
+	if other {
+		n = 1
+	}
+	wg.Add(n)
+	go func() {
+		if !stop {
+			return // want "skips wg.Done"
+		}
+		wg.Done()
+	}()
+	wg.Wait()
+}
+
+func doneskipReportedAliasedCountWrite(enabled bool) {
+	var wg sync.WaitGroup
+	n := 0
+	if enabled {
+		p := &n
+		*p = 1
+	}
+	wg.Add(n)
+	go func() {
+		if !enabled {
+			return // want "skips wg.Done"
+		}
+		wg.Done()
+	}()
+	wg.Wait()
+}
+
+func doneskipReportedSwitchCountWrite(enabled bool) {
+	var wg sync.WaitGroup
+	n := 1
+	switch enabled {
+	case false:
+		n = 0
+	}
+	wg.Add(n)
+	go func() {
+		if enabled {
+			return // want "skips wg.Done"
+		}
+		wg.Done()
+	}()
+	wg.Wait()
+}
+
+var doneskipGlobalCount int
+
+func resetDoneskipGlobalCount() {
+	doneskipGlobalCount = 1
+}
+
+func doneskipReportedGlobalCountWrite(enabled bool) {
+	var wg sync.WaitGroup
+	doneskipGlobalCount = 0
+	if enabled {
+		doneskipGlobalCount = 1
+	}
+	resetDoneskipGlobalCount()
+	wg.Add(doneskipGlobalCount)
+	go func() {
+		if !enabled {
+			return // want "skips wg.Done"
+		}
+		wg.Done()
+	}()
+	wg.Wait()
+}
+
+var doneskipGlobalEnabled = true
+
+func clearDoneskipGlobalEnabled() {
+	doneskipGlobalEnabled = false
+}
+
+func doneskipReportedGlobalCountGuard() {
+	var wg sync.WaitGroup
+	n := 0
+	if doneskipGlobalEnabled {
+		n = 1
+	}
+	clearDoneskipGlobalEnabled()
+	wg.Add(n)
+	go func() {
+		if !doneskipGlobalEnabled {
+			return // want "skips wg.Done"
+		}
+		wg.Done()
+	}()
+	wg.Wait()
+}
+
+func doneskipReportedGotoCountWrite(enabled bool) {
+	var wg sync.WaitGroup
+	n := 1
+	if enabled {
+		goto countDone
+	}
+	n = 0
+countDone:
+	wg.Add(n)
+	go func() {
+		if enabled {
+			return // want "skips wg.Done"
+		}
+		wg.Done()
+	}()
+	wg.Wait()
+}

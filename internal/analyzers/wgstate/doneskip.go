@@ -27,7 +27,7 @@ func runDoneskip(pass *analysis.Pass) (any, error) {
 			if s.Body == nil || s.Body.Body == nil {
 				continue
 			}
-			checkDoneskip(pass, fn, s.Site, s.Body, s.Group)
+			checkDoneskip(pass, fn, s.Site, s.Body)
 		}
 	})
 	return nil, nil
@@ -39,20 +39,64 @@ type doneCall struct {
 	pos  token.Pos
 }
 
-func checkDoneskip(pass *analysis.Pass, fn, site ast.Node, lit *ast.FuncLit, spawnGroup flow.Key) {
+func checkDoneskip(pass *analysis.Pass, fn, site ast.Node, lit *ast.FuncLit) {
 	dones := collectDones(pass.TypesInfo, lit)
 	if len(dones) == 0 {
 		return
 	}
 	g := flow.NewGraph(pass, lit)
 	for _, d := range dones {
-		setupKey := d.key
-		if spawnGroup.Root != nil && callbackParameter(pass.TypesInfo, lit, d.key.Root) {
-			setupKey = spawnGroup
-		}
-		spawnSetup := enclosingParameter(pass.TypesInfo, fn, setupKey.Root) || spawnSetupReaches(pass, fn, site, setupKey)
-		checkRelease(pass, lit, g, d, spawnSetup)
+		setup := doneSetup(pass, fn, site, lit, d)
+		checkRelease(pass, fn, lit, g, d, setup)
 	}
+}
+
+type setupEvidence struct {
+	callerAdd         bool
+	addCall           *ast.CallExpr
+	parameterPossible bool
+}
+
+func doneSetup(pass *analysis.Pass, fn, site ast.Node, lit *ast.FuncLit, d doneCall) setupEvidence {
+	setupKey := d.key
+	if callbackParameter(pass.TypesInfo, lit, d.key.Root) {
+		actual, ok := spawnedArgumentKey(pass.TypesInfo, site, lit, d.key)
+		if !ok {
+			return setupEvidence{}
+		}
+		setupKey = actual
+	}
+	addCall, callerAdd := spawnSetupReaches(pass, fn, site, setupKey)
+	return setupEvidence{
+		callerAdd:         callerAdd,
+		addCall:           addCall,
+		parameterPossible: enclosingParameter(pass.TypesInfo, fn, setupKey.Root),
+	}
+}
+
+func spawnedArgumentKey(info *types.Info, site ast.Node, lit *ast.FuncLit, key flow.Key) (flow.Key, bool) {
+	goStmt, ok := site.(*ast.GoStmt)
+	if !ok || ast.Unparen(goStmt.Call.Fun) != lit {
+		return flow.Key{}, false
+	}
+	index := -1
+	position := 0
+	for _, field := range lit.Type.Params.List {
+		for _, name := range field.Names {
+			if info.Defs[name] == key.Root {
+				index = position
+			}
+			position++
+		}
+	}
+	if index < 0 || index >= len(goStmt.Call.Args) {
+		return flow.Key{}, false
+	}
+	argKey, ok := flow.KeyOf(info, goStmt.Call.Args[index])
+	if !ok {
+		return flow.Key{}, false
+	}
+	return flow.Key{Root: argKey.Root, Path: argKey.Path + key.Path}, true
 }
 
 func enclosingParameter(info *types.Info, fn ast.Node, root types.Object) bool {
@@ -113,14 +157,14 @@ func callbackSetupReaches(info *types.Info, g *flow.Graph, lit *ast.FuncLit, key
 	return reaches
 }
 
-func spawnSetupReaches(pass *analysis.Pass, fn, site ast.Node, key flow.Key) bool {
+func spawnSetupReaches(pass *analysis.Pass, fn, site ast.Node, key flow.Key) (*ast.CallExpr, bool) {
 	graph := flow.NewGraph(pass, fn)
 	if graph == nil {
-		return false
+		return nil, false
 	}
 	search := setupSearch{info: pass.TypesInfo, graph: graph, site: site, key: key, root: fn}
 	ast.Inspect(fn, search.visit)
-	return search.found
+	return search.call, search.found
 }
 
 type setupSearch struct {
@@ -129,6 +173,7 @@ type setupSearch struct {
 	site  ast.Node
 	key   flow.Key
 	root  ast.Node
+	call  *ast.CallExpr
 	found bool
 }
 
@@ -142,6 +187,7 @@ func (s *setupSearch) visit(n ast.Node) bool {
 		}
 	}
 	if call, ok := n.(*ast.CallExpr); ok && s.reachesSpawn(call) {
+		s.call = call
 		s.found = true
 	}
 	return true
@@ -218,9 +264,9 @@ func releaseCall(n ast.Node) *ast.CallExpr {
 	return nil
 }
 
-func checkRelease(pass *analysis.Pass, lit *ast.FuncLit, g *flow.Graph, d doneCall, spawnSetup bool) {
+func checkRelease(pass *analysis.Pass, fn ast.Node, lit *ast.FuncLit, g *flow.Graph, d doneCall, setup setupEvidence) {
 	info := pass.TypesInfo
-	release := releaseContext{info: info, graph: g, lit: lit, done: d, spawnSetup: spawnSetup}
+	release := releaseContext{info: info, graph: g, fn: fn, lit: lit, done: d, setup: setup}
 	transfer := func(n ast.Node, covered bool) bool {
 		return covered || coversReturn(info, n, d.key)
 	}
@@ -238,18 +284,357 @@ func checkRelease(pass *analysis.Pass, lit *ast.FuncLit, g *flow.Graph, d doneCa
 }
 
 type releaseContext struct {
-	info       *types.Info
-	graph      *flow.Graph
-	lit        *ast.FuncLit
-	done       doneCall
-	spawnSetup bool
+	info  *types.Info
+	graph *flow.Graph
+	fn    ast.Node
+	lit   *ast.FuncLit
+	done  doneCall
+	setup setupEvidence
 }
 
 func (r releaseContext) reportable(ret *ast.ReturnStmt, covered bool) bool {
 	if covered || r.done.pos < ret.End() || laterCallbackLocal(r.info, r.lit, r.done.key, ret) {
 		return false
 	}
-	return r.spawnSetup || callbackSetupReaches(r.info, r.graph, r.lit, r.done.key, ret)
+	if r.setup.callerAdd && zeroSetupOnReturn(r.info, r.fn, r.lit, r.setup.addCall, ret) {
+		return false
+	}
+	parameterSetup := r.setup.parameterPossible && !callbackAddsKey(r.info, r.lit, r.done.key)
+	return r.setup.callerAdd || parameterSetup || callbackSetupReaches(r.info, r.graph, r.lit, r.done.key, ret)
+}
+
+func zeroSetupOnReturn(info *types.Info, fn ast.Node, lit *ast.FuncLit, add *ast.CallExpr, ret *ast.ReturnStmt) bool {
+	deltaObj, ok := addDeltaObject(info, add)
+	if !ok || !flow.IsLocal(info, fn, deltaObj) {
+		return false
+	}
+	for boolObj, required := range returnBoolConstraints(info, lit, ret) {
+		if declaredInFunc(fn, boolObj) && stableBool(info, fn, boolObj) && zeroDeltaUnderBool(info, fn, deltaObj, boolObj, required) {
+			return true
+		}
+	}
+	return false
+}
+
+func addDeltaObject(info *types.Info, add *ast.CallExpr) (*types.Var, bool) {
+	if add == nil {
+		return nil, false
+	}
+	delta, ok := addDelta(info, add)
+	if !ok {
+		return nil, false
+	}
+	ident, ok := ast.Unparen(delta).(*ast.Ident)
+	if !ok {
+		return nil, false
+	}
+	obj, ok := info.Uses[ident].(*types.Var)
+	return obj, ok
+}
+
+func returnBoolConstraints(info *types.Info, lit *ast.FuncLit, ret *ast.ReturnStmt) map[types.Object]bool {
+	parents := nodeParents(lit)
+	constraints := make(map[types.Object]bool)
+	for cur, parent := ast.Node(ret), parents[ret]; parent != nil && cur != lit; cur, parent = parent, parents[parent] {
+		ifstmt, ok := parent.(*ast.IfStmt)
+		if !ok {
+			continue
+		}
+		obj, required, ok := simpleBoolCondition(info, ifstmt.Cond)
+		if !ok {
+			continue
+		}
+		if cur == ifstmt.Else {
+			required = !required
+		} else if cur != ifstmt.Body {
+			continue
+		}
+		if old, seen := constraints[obj]; seen && old != required {
+			delete(constraints, obj)
+			continue
+		}
+		constraints[obj] = required
+	}
+	return constraints
+}
+
+func nodeParents(root ast.Node) map[ast.Node]ast.Node {
+	parents := make(map[ast.Node]ast.Node)
+	ast.Walk(parentVisitor{parents: parents}, root)
+	return parents
+}
+
+type parentVisitor struct {
+	parent  ast.Node
+	parents map[ast.Node]ast.Node
+}
+
+func (v parentVisitor) Visit(n ast.Node) ast.Visitor {
+	if n == nil {
+		return nil
+	}
+	v.parents[n] = v.parent
+	return parentVisitor{parent: n, parents: v.parents}
+}
+
+func simpleBoolCondition(info *types.Info, expr ast.Expr) (types.Object, bool, bool) {
+	inverted := false
+	for {
+		expr = ast.Unparen(expr)
+		if not, ok := expr.(*ast.UnaryExpr); ok && not.Op == token.NOT {
+			inverted = !inverted
+			expr = not.X
+			continue
+		}
+		break
+	}
+	ident, ok := expr.(*ast.Ident)
+	if !ok {
+		return nil, false, false
+	}
+	obj, ok := info.Uses[ident].(*types.Var)
+	if !ok {
+		return nil, false, false
+	}
+	basic, ok := obj.Type().Underlying().(*types.Basic)
+	if !ok || basic.Kind() != types.Bool {
+		return nil, false, false
+	}
+	return obj, !inverted, true
+}
+
+func declaredInFunc(fn ast.Node, obj types.Object) bool {
+	return fn.Pos() <= obj.Pos() && obj.Pos() < fn.End()
+}
+
+func stableBool(info *types.Info, fn ast.Node, obj types.Object) bool {
+	stable := true
+	ast.Inspect(fn, func(n ast.Node) bool {
+		if n == nil {
+			return true
+		}
+		if mutatesObject(info, n, obj) || takesObjectAddress(info, n, obj) {
+			stable = false
+		}
+		return stable
+	})
+	return stable
+}
+
+func mutatesObject(info *types.Info, n ast.Node, obj types.Object) bool {
+	switch n := n.(type) {
+	case *ast.AssignStmt:
+		return assignMutatesObject(info, n, obj)
+	case *ast.IncDecStmt:
+		return exprObject(info, n.X) == obj
+	}
+	return false
+}
+
+func assignMutatesObject(info *types.Info, assign *ast.AssignStmt, obj types.Object) bool {
+	for _, lhs := range assign.Lhs {
+		ident, ok := ast.Unparen(lhs).(*ast.Ident)
+		if !ok {
+			continue
+		}
+		if info.Uses[ident] == obj || (assign.Tok != token.DEFINE && info.Defs[ident] == obj) {
+			return true
+		}
+	}
+	return false
+}
+
+func exprObject(info *types.Info, expr ast.Expr) types.Object {
+	ident, ok := ast.Unparen(expr).(*ast.Ident)
+	if !ok {
+		return nil
+	}
+	if obj := info.Uses[ident]; obj != nil {
+		return obj
+	}
+	return info.Defs[ident]
+}
+
+func takesObjectAddress(info *types.Info, n ast.Node, obj types.Object) bool {
+	unary, ok := n.(*ast.UnaryExpr)
+	return ok && unary.Op == token.AND && exprObject(info, unary.X) == obj
+}
+
+func objectAddressTaken(info *types.Info, root ast.Node, obj types.Object) bool {
+	taken := false
+	ast.Inspect(root, func(n ast.Node) bool {
+		if n == nil {
+			return true
+		}
+		if takesObjectAddress(info, n, obj) {
+			taken = true
+		}
+		return !taken
+	})
+	return taken
+}
+
+func zeroDeltaUnderBool(info *types.Info, fn ast.Node, deltaObj, boolObj types.Object, required bool) bool {
+	if objectAddressTaken(info, fn, deltaObj) {
+		return false
+	}
+	parents := nodeParents(fn)
+	scan := deltaZeroScan{info: info, parents: parents, fn: fn, deltaObj: deltaObj, boolObj: boolObj, required: required}
+	valid := true
+	ast.Inspect(fn, func(n ast.Node) bool {
+		if n == nil {
+			return true
+		}
+		if !valid {
+			return false
+		}
+		if scan.invalidWrite(n) {
+			valid = false
+		}
+		return valid
+	})
+	return valid
+}
+
+type deltaZeroScan struct {
+	info     *types.Info
+	parents  map[ast.Node]ast.Node
+	fn       ast.Node
+	deltaObj types.Object
+	boolObj  types.Object
+	required bool
+}
+
+func (s deltaZeroScan) invalidWrite(n ast.Node) bool {
+	if inc, ok := n.(*ast.IncDecStmt); ok {
+		return exprObject(s.info, inc.X) == s.deltaObj
+	}
+	rhs, written, invalid := writtenValue(s.info, n, s.deltaObj)
+	if invalid || !written {
+		return invalid
+	}
+	value, isConstant := constantInt(s.info, rhs)
+	if !isConstant || value < 0 {
+		return true
+	}
+	return value > 0 && !writeExcludedUnderBool(s.info, s.parents, s.fn, n, s.boolObj, s.required)
+}
+
+func writeExcludedUnderBool(info *types.Info, parents map[ast.Node]ast.Node, fn, node ast.Node, boolObj types.Object, required bool) bool {
+	boundary := innermostFunc(parents, fn, node)
+	for cur, parent := node, parents[node]; parent != nil && cur != boundary; cur, parent = parent, parents[parent] {
+		ifstmt, ok := parent.(*ast.IfStmt)
+		if !ok {
+			continue
+		}
+		obj, branchRequired, ok := simpleBoolCondition(info, ifstmt.Cond)
+		if !ok || obj != boolObj {
+			continue
+		}
+		if cur == ifstmt.Else {
+			branchRequired = !branchRequired
+		} else if cur != ifstmt.Body {
+			continue
+		}
+		if branchRequired != required {
+			return true
+		}
+	}
+	return false
+}
+
+func innermostFunc(parents map[ast.Node]ast.Node, root, node ast.Node) ast.Node {
+	for cur := node; cur != nil; cur = parents[cur] {
+		switch cur.(type) {
+		case *ast.FuncDecl, *ast.FuncLit:
+			return cur
+		}
+		if cur == root {
+			break
+		}
+	}
+	return root
+}
+
+func writtenValue(info *types.Info, n ast.Node, obj types.Object) (ast.Expr, bool, bool) {
+	switch n := n.(type) {
+	case *ast.AssignStmt:
+		return assignWrittenValue(info, n, obj)
+	case *ast.ValueSpec:
+		return specWrittenValue(info, n, obj)
+	}
+	return nil, false, false
+}
+
+func assignWrittenValue(info *types.Info, assign *ast.AssignStmt, obj types.Object) (ast.Expr, bool, bool) {
+	unsupported := assign.Tok != token.ASSIGN && assign.Tok != token.DEFINE
+	if unsupported || len(assign.Lhs) != len(assign.Rhs) {
+		return nil, false, assignmentTouches(info, assign, obj)
+	}
+	for i, lhs := range assign.Lhs {
+		if exprObject(info, lhs) == obj {
+			return assign.Rhs[i], true, false
+		}
+	}
+	return nil, false, false
+}
+
+func specWrittenValue(info *types.Info, spec *ast.ValueSpec, obj types.Object) (ast.Expr, bool, bool) {
+	for i, name := range spec.Names {
+		if info.Defs[name] != obj {
+			continue
+		}
+		if len(spec.Values) == 0 {
+			return nil, false, false
+		}
+		if len(spec.Values) != len(spec.Names) {
+			return nil, false, true
+		}
+		return spec.Values[i], true, false
+	}
+	return nil, false, false
+}
+
+func assignmentTouches(info *types.Info, assign *ast.AssignStmt, obj types.Object) bool {
+	for _, lhs := range assign.Lhs {
+		ident, ok := ast.Unparen(lhs).(*ast.Ident)
+		if ok && (info.Uses[ident] == obj || info.Defs[ident] == obj) {
+			return true
+		}
+	}
+	return false
+}
+
+func constantInt(info *types.Info, expr ast.Expr) (int64, bool) {
+	value := info.Types[expr].Value
+	if value == nil || value.Kind() != constant.Int {
+		return 0, false
+	}
+	n, exact := constant.Int64Val(value)
+	return n, exact
+}
+
+func callbackAddsKey(info *types.Info, lit *ast.FuncLit, key flow.Key) bool {
+	adds := false
+	ast.Inspect(lit.Body, func(n ast.Node) bool {
+		if adds {
+			return false
+		}
+		if _, nested := n.(*ast.FuncLit); nested {
+			return false
+		}
+		call, ok := n.(*ast.CallExpr)
+		if !ok {
+			return true
+		}
+		k, _, same := wgKey(info, call, "Add")
+		if same && k == key {
+			adds = true
+			return false
+		}
+		return true
+	})
+	return adds
 }
 
 func laterCallbackLocal(info *types.Info, lit *ast.FuncLit, key flow.Key, ret *ast.ReturnStmt) bool {
