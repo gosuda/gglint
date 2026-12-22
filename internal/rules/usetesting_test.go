@@ -191,3 +191,31 @@ func TestTemp(t *testing.T) {
 		}
 	}
 }
+
+func TestUsetestingUsesDirectSubtestParamBelowAliasedParent(t *testing.T) {
+	t.Parallel()
+	const src = `package p
+
+import (
+	"os"
+	"testing"
+)
+
+type testT = testing.T
+
+func TestFiles(parent *testT) {
+	parent.Run("child", func(child *testing.T) {
+		_, _ = os.CreateTemp("", "fixture")
+	})
+}
+`
+	var edits []analysis.TextEdit
+	for _, d := range analyzeUsetestingSrc(t, src) {
+		for _, fix := range d.SuggestedFixes {
+			edits = append(edits, fix.TextEdits...)
+		}
+	}
+	if len(edits) != 1 || string(edits[0].NewText) != "child.TempDir()" {
+		t.Fatalf("edits %v, want one child.TempDir replacement", edits)
+	}
+}

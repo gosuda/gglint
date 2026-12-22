@@ -4,6 +4,7 @@ import (
 	"go/ast"
 	"go/types"
 	"maps"
+	"slices"
 
 	"github.com/ldez/usetesting"
 	"golang.org/x/tools/go/analysis"
@@ -89,32 +90,62 @@ func createTempDir(info *types.Info, node ast.Node, edit analysis.TextEdit) *ast
 	return dir
 }
 
-// usetesting visits nested callbacks as part of the outermost test.
+// usetesting reports through the outermost syntactically recognized test function.
 func outerTestParam(info *types.Info, cur inspector.Cursor) types.Object {
 	var param types.Object
+	recognized := false
 	for fn := range cur.Enclosing((*ast.FuncDecl)(nil), (*ast.FuncLit)(nil)) {
-		var ft *ast.FuncType
-		switch n := fn.Node().(type) {
-		case *ast.FuncDecl:
-			ft = n.Type
-		case *ast.FuncLit:
-			ft = n.Type
-		default:
+		field := syntaxTestParam(fn.Node())
+		if field == nil || !isTestParamType(info.TypeOf(field.Type)) {
 			continue
 		}
-		if ft.Params.NumFields() == 0 {
-			continue
-		}
-		field := ft.Params.List[0]
-		if !isTestParamType(info.TypeOf(field.Type)) {
-			continue
-		}
+		recognized = true
 		param = nil
 		if len(field.Names) > 0 && field.Names[0].Name != "_" {
 			param = info.Defs[field.Names[0]]
 		}
 	}
+	if !recognized {
+		return nil
+	}
 	return param
+}
+
+func syntaxTestParam(node ast.Node) *ast.Field {
+	var ft *ast.FuncType
+	switch fn := node.(type) {
+	case *ast.FuncDecl:
+		ft = fn.Type
+	case *ast.FuncLit:
+		ft = fn.Type
+	default:
+		return nil
+	}
+	if ft.Params.NumFields() == 0 {
+		return nil
+	}
+	field := ft.Params.List[0]
+	if !syntacticTestType(field.Type) {
+		return nil
+	}
+	return field
+}
+
+func syntacticTestType(typ ast.Expr) bool {
+	switch typ := typ.(type) {
+	case *ast.StarExpr:
+		sel, ok := typ.X.(*ast.SelectorExpr)
+		return ok && testingSelector(sel, "T", "B")
+	case *ast.SelectorExpr:
+		return testingSelector(typ, "TB")
+	default:
+		return false
+	}
+}
+
+func testingSelector(sel *ast.SelectorExpr, names ...string) bool {
+	pkg, ok := sel.X.(*ast.Ident)
+	return ok && pkg.Name == "testing" && slices.Contains(names, sel.Sel.Name)
 }
 
 func isTestParamType(t types.Type) bool {

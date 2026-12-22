@@ -212,7 +212,7 @@ func (c chainCall) fixTargets(verbs []directive, f fault) ([]directive, ast.Expr
 		if v.arg+1 != f.arg {
 			continue
 		}
-		if !v.canWrap() || strings.Contains(v.text, "#") {
+		if !v.canWrap() || strings.ContainsAny(v.text, "+#") {
 			return nil, nil, false
 		}
 		uses = append(uses, v)
