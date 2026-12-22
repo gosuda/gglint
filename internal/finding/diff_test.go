@@ -447,6 +447,27 @@ func TestTwoDotRangeKeepsCRLFJoinedRawString(t *testing.T) {
 	}
 }
 
+func TestTwoDotRangeDropsDeletedPureCommentBeforeMatchingCode(t *testing.T) {
+	t.Chdir(t.TempDir())
+	base := "package p\n\nfunc f() {\n\tprintln(1)\n\t// TODO: old\n\tprintln(2)\n}\n"
+	right := strings.Replace(base, "\t// TODO: old", "  // TODO: old", 1)
+	joined := "package p\n\nfunc f() {\n\tpanic(\"TODO\")\n}\n"
+	if got := shortenedReplacementFindingsAtLine(t, base, right, joined, 4); len(got) != 0 {
+		t.Fatalf("kept diagnostic after the comment was deleted: %v", got)
+	}
+}
+
+func TestTwoDotRangeDropsStoredCRLFRawStringTextReusedAsCode(t *testing.T) {
+	t.Chdir(t.TempDir())
+	crlf := func(text string) string { return strings.ReplaceAll(text, "\n", "\r\n") }
+	base := crlf("package p\n\nfunc f() {\n\tprintln(`\npanic(\"ready\")\n`)\n}\n")
+	right := strings.Replace(base, "ready", "TODO", 1)
+	joined := crlf("package p\n\nfunc f() {\n\tpanic(\"TODO\")\n}\n")
+	if got := shortenedReplacementFindingsAtLine(t, base, right, joined, 4); len(got) != 0 {
+		t.Fatalf("kept diagnostic for stored-CRLF raw-string text reused as code: %v", got)
+	}
+}
+
 func TestTwoDotRangeExcludesChangesAfterRightEndpoint(t *testing.T) {
 	t.Chdir(t.TempDir())
 	repo := committedRepo(t, map[string]string{"p.go": fiveLines})

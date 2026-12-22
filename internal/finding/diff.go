@@ -367,7 +367,11 @@ func requiredComments(selected diffHunk, line int) []string {
 	if offset < 0 || offset >= len(selected.destLines) {
 		return nil
 	}
-	after := commentTokens(scanContentTokens(strings.TrimSpace(selected.destLines[offset])))
+	afterTokens := scanContentTokens(strings.TrimSpace(selected.destLines[offset]))
+	after := commentTokens(afterTokens)
+	if len(nonCommentTokens(afterTokens)) == 0 {
+		return after
+	}
 	if selected.sourceCount != selected.destCount || offset >= len(selected.sourceLines) {
 		return after
 	}
@@ -885,7 +889,9 @@ func (p *patchParser) recordHunkContent(raw []byte) {
 		return
 	}
 	h := &p.current.hunks[len(p.current.hunks)-1]
-	line := string(bytes.TrimSuffix(raw[1:], []byte("\n")))
+	lineBytes := bytes.TrimSuffix(raw[1:], []byte("\n"))
+	lineBytes = bytes.TrimSuffix(lineBytes, []byte("\r"))
+	line := string(lineBytes)
 	switch raw[0] {
 	case '-':
 		if len(h.sourceLines) < h.sourceCount {
