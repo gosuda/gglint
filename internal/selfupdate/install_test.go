@@ -92,24 +92,35 @@ func TestInstaller(t *testing.T) {
 			if (err == nil) != tc.success || bytes.Contains(out, []byte("Installed gglint")) != tc.success {
 				t.Fatalf("install: %v\n%s", err, out)
 			}
-			entries, err := os.ReadDir(bin)
-			if err != nil || len(entries) != 1 || entries[0].Name() != exe {
-				t.Fatalf("install directory: %v, %v", entries, err)
-			}
-			if tc.name == "directory" || tc.name == "link to directory" {
-				if contents, err := os.ReadDir(dest); err != nil || len(contents) != 0 {
-					t.Fatalf("target directory changed: %v, %v", contents, err)
-				}
-				return
-			}
-			want := []byte("previous")
-			if tc.success {
-				want = binary
-			}
-			if got, err := os.ReadFile(dest); err != nil || !bytes.Equal(got, want) {
-				t.Fatalf("unexpected installed file (%d bytes): %v\n%s", len(got), err, out)
-			}
+			verifyInstall(t, installResult{dest: dest, bin: bin, exe: exe, scenario: tc.name, success: tc.success, binary: binary, out: out})
 		})
+	}
+}
+
+type installResult struct {
+	dest, bin, exe, scenario string
+	success                  bool
+	binary, out              []byte
+}
+
+func verifyInstall(t *testing.T, r installResult) {
+	t.Helper()
+	entries, err := os.ReadDir(r.bin)
+	if err != nil || len(entries) != 1 || entries[0].Name() != r.exe {
+		t.Fatalf("install directory: %v, %v", entries, err)
+	}
+	if r.scenario == "directory" || r.scenario == "link to directory" {
+		if contents, err := os.ReadDir(r.dest); err != nil || len(contents) != 0 {
+			t.Fatalf("target directory changed: %v, %v", contents, err)
+		}
+		return
+	}
+	want := []byte("previous")
+	if r.success {
+		want = r.binary
+	}
+	if got, err := os.ReadFile(r.dest); err != nil || !bytes.Equal(got, want) {
+		t.Fatalf("unexpected installed file (%d bytes): %v\n%s", len(got), err, r.out)
 	}
 }
 
