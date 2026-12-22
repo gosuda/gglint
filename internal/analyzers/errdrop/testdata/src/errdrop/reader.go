@@ -173,6 +173,22 @@ func discardAfterReversedLenFalse(r *bufio.Reader) error {
 	return nil
 }
 
+type embeddedScanner struct {
+	*bufio.Reader
+}
+
+func (s *embeddedScanner) ReadByte() (byte, error) {
+	return s.Reader.ReadByte()
+}
+
+func unreadEmbeddedForward(s *embeddedScanner) error {
+	if _, err := s.ReadByte(); err == nil {
+		s.UnreadByte()
+		return nil
+	}
+	return nil
+}
+
 func unreadPromotedMismatch(s *splitScanner) error {
 	if _, err := s.ReadByte(); err == nil {
 		s.UnreadByte() // want "the error of s.UnreadByte is dropped"

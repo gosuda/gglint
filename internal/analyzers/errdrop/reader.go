@@ -210,7 +210,75 @@ func (r readRequirement) matches(pass *analysis.Pass, as *ast.AssignStmt) bool {
 		return false
 	}
 	key, ok := methodReceiverKey(pass.TypesInfo, sel)
+	if ok && key != r.recv {
+		key = forwardedMethodReceiverKey(pass, sel, key)
+	}
 	return ok && key == r.recv && r.matchesCount(pass, call.Args)
+}
+
+// forwardedMethodReceiverKey canonicalizes an override that is a direct
+// forwarding method. A wrapper can define ReadByte while inheriting
+// UnreadByte from the same embedded reader; without this, the promoted
+// methods receive different keys even though both operations use that reader.
+func forwardedMethodReceiverKey(pass *analysis.Pass, sel *ast.SelectorExpr, key flow.Key) flow.Key {
+	selection := pass.TypesInfo.Selections[sel]
+	if selection == nil || selection.Kind() != types.MethodVal || len(selection.Index()) != 1 {
+		return key
+	}
+	method := selection.Obj()
+	for _, file := range pass.Files {
+		for _, decl := range file.Decls {
+			fn, ok := decl.(*ast.FuncDecl)
+			if !ok || fn.Body == nil || pass.TypesInfo.Defs[fn.Name] != method || len(fn.Body.List) != 1 {
+				continue
+			}
+			ret, ok := fn.Body.List[0].(*ast.ReturnStmt)
+			if !ok || len(ret.Results) != 1 {
+				return key
+			}
+			call, ok := ast.Unparen(ret.Results[0]).(*ast.CallExpr)
+			if !ok || len(call.Args) != 0 {
+				return key
+			}
+			forward, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr)
+			if !ok || forward.Sel.Name != sel.Sel.Name {
+				return key
+			}
+			recv := receiverObject(pass.TypesInfo, fn)
+			path, ok := forwardingFieldPath(pass.TypesInfo, forward.X, recv)
+			if !ok {
+				return key
+			}
+			key.Path = path
+			return key
+		}
+	}
+	return key
+}
+
+func receiverObject(info *types.Info, fn *ast.FuncDecl) types.Object {
+	if fn.Recv == nil || len(fn.Recv.List) == 0 || len(fn.Recv.List[0].Names) == 0 {
+		return nil
+	}
+	return info.Defs[fn.Recv.List[0].Names[0]]
+}
+
+func forwardingFieldPath(info *types.Info, expr ast.Expr, recv types.Object) (string, bool) {
+	switch e := ast.Unparen(expr).(type) {
+	case *ast.Ident:
+		return "", recv != nil && info.Uses[e] == recv
+	case *ast.SelectorExpr:
+		selection := info.Selections[e]
+		if selection == nil || selection.Kind() != types.FieldVal {
+			return "", false
+		}
+		base, ok := forwardingFieldPath(info, e.X, recv)
+		if !ok {
+			return "", false
+		}
+		return base + "." + e.Sel.Name, true
+	}
+	return "", false
 }
 
 func (r readRequirement) matchesCount(pass *analysis.Pass, args []ast.Expr) bool {
