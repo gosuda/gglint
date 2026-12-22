@@ -8,12 +8,14 @@ import (
 	"os"
 	"path/filepath"
 	"runtime/debug"
+	"slices"
 	"strings"
 	"sync"
 
 	"golang.org/x/tools/go/analysis"
 
 	"github.com/gosuda/gglint/internal/config"
+	"github.com/gosuda/gglint/internal/finding"
 	"github.com/gosuda/gglint/internal/rules"
 )
 
@@ -106,7 +108,7 @@ func (e *engine) adopt(r rules.Rule, a *analysis.Analyzer, siblings int) *analys
 		filtered.ReadFile = func(name string) ([]byte, error) { return e.source(pass, name) }
 		filtered.Report = func(d analysis.Diagnostic) {
 			if e.keep(pass, r, check, d) {
-				pass.Report(d)
+				pass.Report(withPhysicalPosition(pass, d))
 			}
 		}
 		return run(&filtered)
@@ -130,6 +132,18 @@ func reportPanics(analyzers []*analysis.Analyzer) []*analysis.Analyzer {
 		out[i] = &wrapped
 	}
 	return out
+}
+
+func withPhysicalPosition(pass *analysis.Pass, d analysis.Diagnostic) analysis.Diagnostic {
+	physical := pass.Fset.PositionFor(d.Pos, false)
+	if !physical.IsValid() || physical == pass.Fset.Position(d.Pos) {
+		return d
+	}
+	d.Related = append(slices.Clone(d.Related), analysis.RelatedInformation{
+		Pos:     d.Pos,
+		Message: finding.EncodePhysicalPosition(finding.Position{Path: physical.Filename, Line: physical.Line, Column: physical.Column}),
+	})
+	return d
 }
 
 func (e *engine) keep(pass *analysis.Pass, r rules.Rule, check string, d analysis.Diagnostic) bool {

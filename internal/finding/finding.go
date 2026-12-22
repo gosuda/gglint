@@ -23,6 +23,7 @@ type Related struct {
 type Finding struct {
 	Rule, Check, Message string
 	Pos, End             Position
+	PhysicalPos          Position
 	Related              []Related
 	Fixes                []string
 	Fixable              bool
@@ -52,7 +53,7 @@ func Prepare(ctx context.Context, fs []Finding, opts Options) ([]Finding, error)
 	}
 	if opts.NewFromRev != "" {
 		var err error
-		if kept, err = changedSince(ctx, kept, opts.WorkDir, opts.NewFromRev); err != nil {
+		if kept, err = changedSince(ctx, kept, opts.WorkDir, opts.NewFromRev, opts.AnalyzersFiltered); err != nil {
 			return nil, err
 		}
 	}

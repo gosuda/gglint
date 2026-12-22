@@ -118,3 +118,57 @@ func TestDiffKeepsCheckoutSpelling(t *testing.T) {
 		t.Fatalf("unexpected sibling: %v", got)
 	}
 }
+
+func TestDiffIgnoresGitDiffOptions(t *testing.T) {
+	t.Chdir(t.TempDir())
+	t.Setenv("GIT_DIFF_OPTS", "--unified=3")
+	repo := committedRepo(t, map[string]string{"p.go": fiveLines})
+	path := filepath.Join(repo, "p.go")
+	writeFile(t, path, strings.Replace(fiveLines, "one = 1", "one = 11", 1))
+	var in []finding.Finding
+	for line := 1; line <= 5; line++ {
+		in = append(in, finding.Finding{Rule: "r", Pos: at(path, line, 1)})
+	}
+	got := keys(process(t, in, finding.Options{WorkDir: repo, NewFromRev: "HEAD"}))
+	if want := []string{"p.go:3:1 r "}; !slices.Equal(got, want) {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+}
+
+func TestNewFromRevAcceptsDiffComparisonsWithoutFix(t *testing.T) {
+	t.Chdir(t.TempDir())
+	repo := committedRepo(t, map[string]string{"p.go": fiveLines})
+	git(t, repo, "branch", "main")
+	for _, rev := range []string{"main...HEAD", ":/base"} {
+		in := []finding.Finding{{Rule: "r", Pos: at(filepath.Join(repo, "p.go"), 3, 1)}}
+		if got := process(t, in, finding.Options{WorkDir: repo, NewFromRev: rev}); len(got) != 0 {
+			t.Fatalf("revision %q kept %v, want no findings in an empty diff", rev, got)
+		}
+	}
+}
+
+func TestResolveRevisionAcceptsCommitMessageSelector(t *testing.T) {
+	t.Chdir(t.TempDir())
+	repo := committedRepo(t, map[string]string{"p.go": fiveLines})
+	if _, err := finding.ResolveRevision(t.Context(), repo, ":/base"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := finding.ResolveRevision(t.Context(), repo, "HEAD...HEAD"); err != nil {
+		t.Fatalf("reject pinned endpoints for a range: %v", err)
+	}
+}
+
+func TestDiffUsesPhysicalPositionForRemappedFinding(t *testing.T) {
+	t.Chdir(t.TempDir())
+	repo := committedRepo(t, map[string]string{"p.go": fiveLines})
+	path := filepath.Join(repo, "p.go")
+	writeFile(t, path, strings.Replace(fiveLines, "one = 1", "one = 11", 1))
+	in := []finding.Finding{{
+		Rule:        "r",
+		Pos:         at(filepath.Join(t.TempDir(), "virtual.go"), 100, 1),
+		PhysicalPos: at(path, 3, 1),
+	}}
+	if got := process(t, in, finding.Options{WorkDir: repo, NewFromRev: "HEAD", AnalyzersFiltered: true}); len(got) != 1 {
+		t.Fatalf("lost remapped finding on a changed physical line: %v", got)
+	}
+}

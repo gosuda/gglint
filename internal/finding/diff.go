@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
@@ -14,7 +15,7 @@ import (
 
 var errOptionRevision = errors.New("diff: revision must not start with '-'")
 
-// ResolveRevision pins a single tree before a run can edit any files.
+// ResolveRevision pins the tree or endpoint trees before a run can edit any files.
 func ResolveRevision(ctx context.Context, dir, rev string) (string, error) {
 	if strings.HasPrefix(rev, "-") {
 		return "", errOptionRevision
@@ -22,16 +23,101 @@ func ResolveRevision(ctx context.Context, dir, rev string) (string, error) {
 	if _, err := workTree(ctx, dir); err != nil {
 		return "", err
 	}
-	out, err := gitOutput(ctx, dir, "rev-parse", "--verify", "--end-of-options", rev+"^{tree}")
+	pinned, err := resolvePinned(ctx, dir, rev)
 	if err != nil {
 		return "", fmt.Errorf("diff: resolve %q: %w", rev, err)
+	}
+	return pinned, nil
+}
+
+func resolvePinned(ctx context.Context, dir, rev string) (string, error) {
+	left, right, three, ranged := splitRange(rev)
+	if !ranged {
+		object, err := resolveObject(ctx, dir, rev)
+		if err != nil {
+			return "", err
+		}
+		return peelRevision(ctx, dir, object, "tree")
+	}
+	leftEnd, err := resolveEndpoint(ctx, dir, left)
+	if err != nil {
+		return "", err
+	}
+	rightEnd, err := resolveEndpoint(ctx, dir, right)
+	if err != nil {
+		return "", err
+	}
+	if !three {
+		return leftEnd.tree + ".." + rightEnd.tree, nil
+	}
+	merged, err := gitOutput(ctx, dir, "merge-base", leftEnd.commit, rightEnd.commit)
+	if err != nil {
+		return "", err
+	}
+	baseTree, err := peelRevision(ctx, dir, strings.TrimSpace(string(merged)), "tree")
+	if err != nil {
+		return "", err
+	}
+	return baseTree + ".." + rightEnd.tree, nil
+}
+
+type endpointRevision struct {
+	commit, tree string
+}
+
+func resolveEndpoint(ctx context.Context, dir, rev string) (endpointRevision, error) {
+	object, err := resolveObject(ctx, dir, revisionEndpoint(rev))
+	if err != nil {
+		return endpointRevision{}, err
+	}
+	commit, err := peelRevision(ctx, dir, object, "commit")
+	if err != nil {
+		return endpointRevision{}, err
+	}
+	tree, err := peelRevision(ctx, dir, commit, "tree")
+	if err != nil {
+		return endpointRevision{}, err
+	}
+	return endpointRevision{commit: commit, tree: tree}, nil
+}
+
+func splitRange(rev string) (left, right string, three, ok bool) {
+	if before, after, found := strings.Cut(rev, "..."); found {
+		return before, after, true, true
+	}
+	if before, after, found := strings.Cut(rev, ".."); found {
+		return before, after, false, true
+	}
+	return "", "", false, false
+}
+
+func revisionEndpoint(rev string) string {
+	if rev == "" {
+		return "HEAD"
+	}
+	return rev
+}
+
+func resolveObject(ctx context.Context, dir, rev string) (string, error) {
+	out, err := gitOutput(ctx, dir, "rev-parse", "--verify", "--end-of-options", rev)
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(string(out)), nil
+}
+
+func peelRevision(ctx context.Context, dir, rev, kind string) (string, error) {
+	out, err := gitOutput(ctx, dir, "rev-parse", "--verify", "--end-of-options", rev+"^{"+kind+"}")
+	if err != nil {
+		return "", err
 	}
 	return strings.TrimSpace(string(out)), nil
 }
 
 func gitOutput(ctx context.Context, dir string, args ...string) ([]byte, error) {
-	cmd := exec.CommandContext(ctx, "git", args...) //nolint:gosec // the executable is constant, caller-owned revisions reject a leading dash, and path operands follow --
+	cmd := exec.CommandContext(ctx, "git", args...)
 	cmd.Dir = dir
+	cmd.Env = withoutGitDiffOptions(os.Environ())
 	data, err := cmd.Output()
 	if err != nil {
 		if exit, ok := errors.AsType[*exec.ExitError](err); ok && len(exit.Stderr) != 0 {
@@ -46,6 +132,12 @@ type hunk struct {
 	start, count int
 }
 
+func withoutGitDiffOptions(env []string) []string {
+	return slices.DeleteFunc(slices.Clone(env), func(entry string) bool {
+		return strings.HasPrefix(entry, "GIT_DIFF_OPTS=")
+	})
+}
+
 func workTree(ctx context.Context, dir string) (string, error) {
 	data, err := gitOutput(ctx, dir, "rev-parse", "--show-toplevel")
 	if err != nil {
@@ -54,7 +146,7 @@ func workTree(ctx context.Context, dir string) (string, error) {
 	return filepath.FromSlash(strings.TrimSuffix(string(data), "\n")), nil
 }
 
-func changedSince(ctx context.Context, fs []Finding, dir, rev string) ([]Finding, error) {
+func changedSince(ctx context.Context, fs []Finding, dir, rev string, analyzersFiltered bool) ([]Finding, error) {
 	if strings.HasPrefix(rev, "-") {
 		return nil, errOptionRevision
 	}
@@ -72,21 +164,29 @@ func changedSince(ctx context.Context, fs []Finding, dir, rev string) ([]Finding
 	if err != nil {
 		return nil, fmt.Errorf("diff: resolve work directory: %w", err)
 	}
-	return filterChanges(fs, paths, root, physical)
+	return filterChanges(fs, paths, root, physical, analyzersFiltered)
 }
 
-func filterChanges(fs []Finding, paths changes, root, dir string) ([]Finding, error) {
+func filterChanges(fs []Finding, paths changes, root, dir string, analyzersFiltered bool) ([]Finding, error) {
 	kept := fs[:0]
 	for _, f := range fs {
 		if f.Rule == TypecheckRule {
 			kept = append(kept, f)
 			continue
 		}
-		path, err := workTreePath(root, dir, f.Pos.Path)
+		pos := f.Pos
+		if f.PhysicalPos.Path != "" {
+			pos = f.PhysicalPos
+		}
+		path, err := workTreePath(root, dir, pos.Path)
 		if err != nil {
+			if analyzersFiltered && f.Rule != TypecheckRule {
+				kept = append(kept, f)
+				continue
+			}
 			return nil, err
 		}
-		if paths.contains(path, f.Pos.Line) {
+		if paths.contains(path, pos.Line) {
 			kept = append(kept, f)
 		}
 	}

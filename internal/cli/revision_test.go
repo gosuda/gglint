@@ -35,3 +35,14 @@ func TestFixFiltersAgainstEditedLines(t *testing.T) {
 		t.Fatalf("missing post-fix diagnostic on line %d: %+v", line, doc)
 	}
 }
+
+func TestNewFromRevUsesPhysicalLinesForRemappedDiagnostics(t *testing.T) {
+	t.Parallel()
+	dir := gitWorkspace(t, nil)
+	file := filepath.Join(dir, "a", "a.go")
+	writeFile(t, file, readFile(t, file)+"\nfunc Worse() {\n//line /outside/virtual.go:100\n\tlogf(\"%d\\n\", \"z\")\n}\n")
+	doc, stdout := lintJSON(t, dir, "-new-from-rev", "HEAD", "./a")
+	if len(doc.Findings) != 1 || doc.Findings[0].Rule != "printf" || !strings.HasSuffix(doc.Findings[0].Path, "virtual.go") || doc.Findings[0].Line != 100 || strings.Contains(stdout, "gglint-internal-physical-position") {
+		t.Fatalf("findings %+v, want only the remapped printf diagnostic at virtual.go:100 without internal related positions", doc.Findings)
+	}
+}
