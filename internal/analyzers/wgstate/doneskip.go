@@ -94,7 +94,7 @@ func checkRelease(pass *analysis.Pass, lit *ast.FuncLit, g *flow.Graph, d doneCa
 	// A release or registered defer must cover every incoming path.
 	flow.Forward(g, false, transfer, func(a, b bool) bool { return a && b }, func(n ast.Node, covered bool) {
 		ret, ok := n.(*ast.ReturnStmt)
-		if !ok || covered || d.pos < ret.End() || d.key.Root.Pos() > ret.Pos() {
+		if !ok || covered || d.pos < ret.End() || laterCallbackLocal(info, lit, d.key, ret) {
 			return
 		}
 		if loop := enclosingLoop(lit, ret); loop != nil && loopHasContinuingDone(info, loop, d.key) {
@@ -102,6 +102,11 @@ func checkRelease(pass *analysis.Pass, lit *ast.FuncLit, g *flow.Graph, d doneCa
 		}
 		pass.Reportf(ret.Pos(), "this return skips %s.Done(), so any Wait on it blocks forever: defer the Done call", d.text)
 	})
+}
+
+func laterCallbackLocal(info *types.Info, lit *ast.FuncLit, key flow.Key, ret *ast.ReturnStmt) bool {
+	v, ok := key.Root.(*types.Var)
+	return ok && flow.IsLocal(info, lit, v) && v.Pos() > ret.Pos()
 }
 
 func coversReturn(info *types.Info, n ast.Node, key flow.Key) bool {

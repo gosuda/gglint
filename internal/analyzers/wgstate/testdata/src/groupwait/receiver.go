@@ -71,3 +71,35 @@ func bothBranchesRebind(stop bool) error {
 	})
 	return g.Wait()
 }
+
+func sameGroupAssignment() error {
+	var g errgroup.Group
+	p := &g
+	p.Go(func() error {
+		p = &g
+		return p.Wait() // want "so it waits for itself"
+	})
+	return g.Wait()
+}
+
+func restoredGroupAssignment() error {
+	var g, other errgroup.Group
+	p := &g
+	p.Go(func() error {
+		p = &other
+		p = &g
+		return p.Wait() // want "so it waits for itself"
+	})
+	return g.Wait()
+}
+
+func rangeReceiverCanBeEmpty(groups []*errgroup.Group) error {
+	var g errgroup.Group
+	p := &g
+	p.Go(func() error {
+		for _, p = range groups {
+		}
+		return p.Wait() // want "so it waits for itself"
+	})
+	return g.Wait()
+}

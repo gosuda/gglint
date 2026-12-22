@@ -74,3 +74,16 @@ func priorDefer(alt, stop bool) {
 	}()
 	wg.Wait()
 }
+
+func packageGroupBelow(stop bool) {
+	packageWG.Add(1)
+	go func() {
+		if stop {
+			return // want "skips packageWG.Done"
+		}
+		packageWG.Done()
+	}()
+	packageWG.Wait()
+}
+
+var packageWG sync.WaitGroup

@@ -107,3 +107,37 @@ func outerSiblingAfterBreak() {
 		}
 	}
 }
+
+func outerPointerAliasAfterBreak() {
+	var shared sync.Mutex
+	for range 2 {
+		mu := &shared
+		for range 2 {
+			mu.Lock()
+			defer mu.Unlock() // want "the deferred unlock runs at function exit"
+			break
+		}
+	}
+}
+
+func outerFreshPointerAfterBreak() {
+	for range 2 {
+		mu := new(sync.Mutex)
+		for range 2 {
+			mu.Lock()
+			defer mu.Unlock()
+			break
+		}
+	}
+}
+
+func conditionalReplacement(replace bool) {
+	s := lockFields{mu: new(sync.Mutex)}
+	for range 2 {
+		if replace {
+			s.mu = new(sync.Mutex)
+		}
+		s.mu.Lock()
+		defer s.mu.Unlock() // want "the deferred unlock runs at function exit"
+	}
+}

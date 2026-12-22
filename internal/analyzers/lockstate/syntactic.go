@@ -2,6 +2,7 @@ package lockstate
 
 import (
 	"go/ast"
+	"go/token"
 	"go/types"
 	"strings"
 
@@ -68,16 +69,139 @@ func checkLoopDefer(pass *analysis.Pass, g *flow.Graph, loops []flow.Loop, loop 
 func reachesSameLock(info *types.Info, g *flow.Graph, from, to ast.Stmt, key flow.Key) bool {
 	decl := key.Root.Pos()
 	return g.Reaches(from, to, func(n ast.Node) bool {
-		return (n.Pos() <= decl && decl < n.End()) || flow.Assigns(info, n, key)
+		return ((n.Pos() <= decl && decl < n.End()) && freshMutexDecl(info, n, key)) || flow.Assigns(info, n, key)
 	})
 }
 
+func freshMutexDecl(info *types.Info, n ast.Node, key flow.Key) bool {
+	fresh := false
+	ast.Inspect(n, func(x ast.Node) bool {
+		if fresh {
+			return false
+		}
+		switch x := x.(type) {
+		case *ast.AssignStmt:
+			fresh = freshAssignStorage(info, x.Lhs, x.Rhs, key)
+		case *ast.ValueSpec:
+			fresh = freshAssignStorage(info, identExprs(x.Names), x.Values, key) || freshZeroStorage(info, x, key)
+		}
+		return !fresh
+	})
+	return fresh
+}
+
+func freshAssignStorage(info *types.Info, lhs, rhs []ast.Expr, key flow.Key) bool {
+	for i, target := range lhs {
+		if !declaresRoot(info, target, key) && !replacesTarget(info, target, key) {
+			continue
+		}
+		if isMutexValue(info.TypeOf(target)) {
+			return true
+		}
+		if i < len(rhs) && freshMutexInitializer(info, rhs[i]) {
+			return true
+		}
+	}
+	return false
+}
+
+func replacesTarget(info *types.Info, target ast.Expr, key flow.Key) bool {
+	k, ok := flow.KeyOf(info, target)
+	return ok && k.Root == key.Root && (k.Path == key.Path || strings.HasPrefix(key.Path, k.Path+"."))
+}
+
+func freshZeroStorage(info *types.Info, spec *ast.ValueSpec, key flow.Key) bool {
+	if len(spec.Values) != 0 {
+		return false
+	}
+	for _, id := range spec.Names {
+		if declaresRoot(info, id, key) && isMutexValue(info.TypeOf(id)) {
+			return true
+		}
+	}
+	return false
+}
+
+func freshMutexInitializer(info *types.Info, rhs ast.Expr) bool {
+	fresh := directFreshMutexInitializer(info, rhs)
+	if !fresh {
+		ast.Inspect(rhs, func(n ast.Node) bool {
+			if fresh {
+				return false
+			}
+			if e, ok := n.(ast.Expr); ok {
+				fresh = n != rhs && directFreshMutexInitializer(info, e)
+			}
+			return !fresh
+		})
+	}
+	return fresh
+}
+
+func directFreshMutexInitializer(info *types.Info, rhs ast.Expr) bool {
+	switch x := ast.Unparen(rhs).(type) {
+	case *ast.CallExpr:
+		return freshMutexNew(info, x)
+	case *ast.UnaryExpr:
+		return freshMutexAddress(info, x)
+	case *ast.CompositeLit:
+		return isMutexValue(info.TypeOf(x))
+	}
+	return false
+}
+
+func freshMutexNew(info *types.Info, call *ast.CallExpr) bool {
+	id, ok := ast.Unparen(call.Fun).(*ast.Ident)
+	if !ok || len(call.Args) != 1 {
+		return false
+	}
+	b, ok := info.Uses[id].(*types.Builtin)
+	return ok && b.Name() == "new" && isMutexValue(info.TypeOf(call.Args[0]))
+}
+
+func freshMutexAddress(info *types.Info, u *ast.UnaryExpr) bool {
+	lit, ok := ast.Unparen(u.X).(*ast.CompositeLit)
+	return u.Op == token.AND && ok && isMutexValue(info.TypeOf(lit))
+}
+
+func isMutexValue(t types.Type) bool {
+	n, ok := t.(*types.Named)
+	if !ok || n.Obj() == nil || n.Obj().Pkg() == nil {
+		return false
+	}
+	return n.Obj().Pkg().Path() == "sync" && (n.Obj().Name() == "Mutex" || n.Obj().Name() == "RWMutex")
+}
+
 func receiverReplaced(info *types.Info, loop flow.Loop, key flow.Key) bool {
-	if headerDeclares(info, loop.Stmt, key) || reassignsRoot(info, loop.Body, key) {
+	if headerDeclares(info, loop.Stmt, key) {
 		return true
+	}
+	for _, st := range loop.Body.List {
+		if directFreshReplacement(info, st, key) {
+			return true
+		}
 	}
 	f, ok := loop.Stmt.(*ast.ForStmt)
 	return ok && f.Post != nil && reassignsRoot(info, f.Post, key)
+}
+
+func directFreshReplacement(info *types.Info, st ast.Stmt, key flow.Key) bool {
+	switch st := st.(type) {
+	case *ast.AssignStmt:
+		return freshAssignStorage(info, st.Lhs, st.Rhs, key)
+	case *ast.DeclStmt:
+		gd, ok := st.Decl.(*ast.GenDecl)
+		if !ok {
+			return false
+		}
+		for _, spec := range gd.Specs {
+			vs, ok := spec.(*ast.ValueSpec)
+			if ok && (freshAssignStorage(info, identExprs(vs.Names), vs.Values, key) || freshZeroStorage(info, vs, key)) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func headerDeclares(info *types.Info, loop ast.Node, key flow.Key) bool {
