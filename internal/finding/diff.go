@@ -378,10 +378,11 @@ func mapEditedLine(line int, edits []diffHunk) (hunk, bool) {
 		case line < edit.sourceStart:
 			return hunk{line + shift, 1}, true
 		case line < sourceEnd:
-			if edit.destCount == 0 {
+			offset := line - edit.sourceStart
+			if offset >= edit.destCount {
 				return hunk{}, false
 			}
-			return hunk{edit.destStart, edit.destCount}, true
+			return hunk{edit.destStart + offset, 1}, true
 		default:
 			shift += edit.destCount - edit.sourceCount
 		}

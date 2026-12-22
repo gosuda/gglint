@@ -234,6 +234,31 @@ func TestTwoDotRangeFollowsPureRenameAfterRightEndpoint(t *testing.T) {
 	}
 }
 
+func TestTwoDotRangeDoesNotWidenReplacementToNeighbors(t *testing.T) {
+	t.Chdir(t.TempDir())
+	repo := committedRepo(t, map[string]string{"p.go": fiveLines})
+	path := filepath.Join(repo, "p.go")
+	rangeChanged := strings.Replace(fiveLines, "var two = 2", "var two = 22", 1)
+	writeFile(t, path, rangeChanged)
+	git(t, repo, "commit", "-qam", "range change")
+	later := strings.Replace(rangeChanged, "var two = 22", "var two = 222", 1)
+	later = strings.Replace(later, "var three = 3", "var three = 33", 1)
+	writeFile(t, path, later)
+	git(t, repo, "commit", "-qam", "replace selected and neighbor")
+	rev, err := finding.ResolveRevision(t.Context(), repo, "HEAD~2..HEAD~1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	in := []finding.Finding{
+		{Rule: "r", Pos: at(path, 4, 1)},
+		{Rule: "r", Pos: at(path, 5, 1)},
+	}
+	got := keys(process(t, in, finding.Options{WorkDir: repo, NewFromRev: rev}))
+	if want := []string{"p.go:4:1 r "}; !slices.Equal(got, want) {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+}
+
 func TestTwoDotEmptyRangeIgnoresDirtyCheckout(t *testing.T) {
 	t.Chdir(t.TempDir())
 	repo := committedRepo(t, map[string]string{"p.go": fiveLines})
