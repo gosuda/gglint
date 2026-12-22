@@ -181,7 +181,7 @@ A token is a rule name, which suppresses every check of that rule, or `rule:chec
 | Where the comment is | What it covers |
 |---|---|
 | At the end of a line of code | That line. |
-| Alone on its line | The next declaration or statement, through its last line. |
+| Alone on its line | The next declaration, statement, spec, or field in the same list, through its last line. A directive at the end of a block or clause stays unused. |
 | Before the `package` clause | The whole file. |
 
 The `nolint` rule checks the directives themselves: it reports malformed or unknown rules, directives that name no rule (`standard` and above) or lack a reason (`strict`), and suppressions that no selected rule needed; a directive that names any unselected rule is left alone. `typecheck` findings cannot be suppressed.

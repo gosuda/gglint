@@ -45,6 +45,35 @@ func TestActiveRootsCorruptManifestFailsClosed(t *testing.T) {
 	}
 }
 
+func TestActiveRootsNullManifestFailsClosed(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, activeRootsFile), []byte("null"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if roots := activeRoots(dir); roots == nil || len(roots) != 0 {
+		t.Fatalf("null manifest yielded %#v, want an explicit empty list", roots)
+	}
+}
+
+func TestUnreadableManifestDoesNotRediscoverLocalModule(t *testing.T) {
+	t.Setenv("GOWORK", "off")
+	mod := t.TempDir()
+	writeGoMod(t, mod, "module example.com/m\n")
+	files := []string{writeModuleFile(t, mod, "p/p.go")}
+	t.Chdir(mod)
+	dir := t.TempDir()
+	if got := stageFilesWithRoots(t, files, activeRoots(dir)); got == "" {
+		t.Fatal("a missing manifest should allow local discovery")
+	}
+	if err := os.Mkdir(filepath.Join(dir, activeRootsFile), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if got := stageFilesWithRoots(t, files, activeRoots(dir)); got != "" {
+		t.Fatalf("unreadable manifest allowed staging %q", got)
+	}
+}
+
 func TestActiveRootsRoundTrip(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()

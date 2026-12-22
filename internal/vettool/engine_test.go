@@ -106,7 +106,7 @@ func TestFilterUsesRealFileNameNotLineDirective(t *testing.T) {
 			e := newTestEngine(t, tc.cfg)
 			var got []analysis.Diagnostic
 			pass := newPass(t, tc.file, tc.src, func(d analysis.Diagnostic) { got = append(got, d) })
-			for _, a := range e.analyzers([]rules.Rule{probeRule()}) {
+			for _, a := range e.analyzers([]rules.Rule{probeRule()}, false) {
 				if _, err := a.Run(pass); err != nil {
 					t.Fatalf("run %s: %v", a.Name, err)
 				}
@@ -235,7 +235,7 @@ func TestReportOutsideTestsSkipsTestFiles(t *testing.T) {
 			pass := newPass(t, tc.file, "package p\n\nvar X = 1\n", func(d analysis.Diagnostic) { got = append(got, d) })
 			r := probeRule()
 			r.Reports = rules.ReportOutsideTests
-			for _, a := range e.analyzers([]rules.Rule{r}) {
+			for _, a := range e.analyzers([]rules.Rule{r}, false) {
 				if _, err := a.Run(pass); err != nil {
 					t.Fatalf("run %s: %v", a.Name, err)
 				}
@@ -318,7 +318,7 @@ func TestFilteredFindingLeavesNolintDirectiveUnused(t *testing.T) {
 	pass := newPass(t, "/work/p/a.go", src, func(d analysis.Diagnostic) { kept = append(kept, d) })
 	r := probeRule()
 	r.Reports = rules.ReportWithFix
-	for _, a := range e.analyzers([]rules.Rule{r}) {
+	for _, a := range e.analyzers([]rules.Rule{r}, false) {
 		if _, err := a.Run(pass); err != nil {
 			t.Fatalf("run %s: %v", a.Name, err)
 		}
