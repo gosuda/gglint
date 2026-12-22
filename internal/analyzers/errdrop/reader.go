@@ -239,8 +239,21 @@ func forwardedMethodReceiverKey(pass *analysis.Pass, sel *ast.SelectorExpr, key 
 	if !ok {
 		return key
 	}
-	key.Path = path
+	if !forwardingSharesStorage(pass.TypesInfo, fn, forward.X) {
+		return key
+	}
+	key.Path += path
 	return key
+}
+
+func forwardingSharesStorage(info *types.Info, fn *ast.FuncDecl, expr ast.Expr) bool {
+	if recv, ok := receiverObject(info, fn).(*types.Var); ok {
+		if _, pointer := types.Unalias(recv.Type()).Underlying().(*types.Pointer); pointer {
+			return true
+		}
+	}
+	_, pointer := types.Unalias(info.TypeOf(expr)).Underlying().(*types.Pointer)
+	return pointer
 }
 
 func directForwardingMethod(pass *analysis.Pass, method types.Object, name string) (*ast.FuncDecl, *ast.SelectorExpr, bool) {

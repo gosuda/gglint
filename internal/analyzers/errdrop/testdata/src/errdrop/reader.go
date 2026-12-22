@@ -196,3 +196,32 @@ func unreadPromotedMismatch(s *splitScanner) error {
 	}
 	return nil
 }
+
+type scannerHolder struct {
+	scanner *embeddedScanner
+	Reader  *bufio.Reader
+}
+
+func unreadSeparateHolderReader(h *scannerHolder) error {
+	if _, err := h.scanner.ReadByte(); err == nil {
+		h.Reader.UnreadByte() // want "the error of h.Reader.UnreadByte is dropped"
+		return nil
+	}
+	return nil
+}
+
+type copiedScanner struct {
+	bufio.Reader
+}
+
+func (s copiedScanner) ReadByte() (byte, error) {
+	return s.Reader.ReadByte()
+}
+
+func unreadCopiedForward(s *copiedScanner) error {
+	if _, err := s.ReadByte(); err == nil {
+		s.UnreadByte() // want "the error of s.UnreadByte is dropped"
+		return nil
+	}
+	return nil
+}
