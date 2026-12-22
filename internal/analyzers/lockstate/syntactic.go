@@ -130,7 +130,7 @@ func freshMutexAtPath(root types.Type, path string) bool {
 		return isMutexValue(root)
 	}
 	current := types.Unalias(root)
-	for _, name := range strings.Split(strings.TrimPrefix(path, "."), ".") {
+	for name := range strings.SplitSeq(strings.TrimPrefix(path, "."), ".") {
 		st, ok := current.Underlying().(*types.Struct)
 		if !ok {
 			return false
@@ -148,9 +148,9 @@ func freshMutexAtPath(root types.Type, path string) bool {
 }
 
 func structField(st *types.Struct, name string) *types.Var {
-	for i := range st.NumFields() {
-		if st.Field(i).Name() == name {
-			return st.Field(i)
+	for field := range st.Fields() {
+		if field.Name() == name {
+			return field
 		}
 	}
 	return nil

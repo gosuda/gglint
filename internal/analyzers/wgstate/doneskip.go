@@ -163,13 +163,14 @@ func releaseCall(n ast.Node) *ast.CallExpr {
 
 func checkRelease(pass *analysis.Pass, lit *ast.FuncLit, g *flow.Graph, d doneCall, spawnSetup bool) {
 	info := pass.TypesInfo
+	release := releaseContext{info: info, graph: g, lit: lit, done: d, spawnSetup: spawnSetup}
 	transfer := func(n ast.Node, covered bool) bool {
 		return covered || coversReturn(info, n, d.key)
 	}
 	// A release or registered defer must cover every incoming path.
 	flow.Forward(g, false, transfer, func(a, b bool) bool { return a && b }, func(n ast.Node, covered bool) {
 		ret, ok := n.(*ast.ReturnStmt)
-		if !ok || !reportableReturn(info, g, lit, d, ret, covered, spawnSetup) {
+		if !ok || !release.reportable(ret, covered) {
 			return
 		}
 		if loop := enclosingLoop(lit, ret); loop != nil && loopHasContinuingDone(info, loop, d.key) {
@@ -179,11 +180,19 @@ func checkRelease(pass *analysis.Pass, lit *ast.FuncLit, g *flow.Graph, d doneCa
 	})
 }
 
-func reportableReturn(info *types.Info, g *flow.Graph, lit *ast.FuncLit, d doneCall, ret *ast.ReturnStmt, covered, spawnSetup bool) bool {
-	if covered || d.pos < ret.End() || laterCallbackLocal(info, lit, d.key, ret) {
+type releaseContext struct {
+	info       *types.Info
+	graph      *flow.Graph
+	lit        *ast.FuncLit
+	done       doneCall
+	spawnSetup bool
+}
+
+func (r releaseContext) reportable(ret *ast.ReturnStmt, covered bool) bool {
+	if covered || r.done.pos < ret.End() || laterCallbackLocal(r.info, r.lit, r.done.key, ret) {
 		return false
 	}
-	return spawnSetup || callbackSetupReaches(info, g, lit, d.key, ret)
+	return r.spawnSetup || callbackSetupReaches(r.info, r.graph, r.lit, r.done.key, ret)
 }
 
 func laterCallbackLocal(info *types.Info, lit *ast.FuncLit, key flow.Key, ret *ast.ReturnStmt) bool {
