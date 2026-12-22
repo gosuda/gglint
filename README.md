@@ -43,13 +43,15 @@ curl -fsSL https://raw.githubusercontent.com/gosuda/gglint/main/install.sh | GGL
 $env:GGLINT_VERSION = 'v0.1.5'; irm https://raw.githubusercontent.com/gosuda/gglint/main/install.ps1 | iex
 ```
 
-The `.sha256` file comes from the same release as the archive, so it detects a damaged download but not a tampered release. To check provenance, run `gh attestation verify` on the archive, as described below.
+Before replacing an existing executable, the installer runs the staged binary and checks that `gglint version` reports the exact release tag. It rejects a directory at the executable path. The `.sha256` file comes from the same release as the archive, so it detects a damaged download but not a tampered release. To check provenance, run `gh attestation verify` on the archive, as described below.
 
 Or build from source with `go install github.com/gosuda/gglint/cmd/gglint@latest`. The binary lands in `$(go env GOPATH)/bin` (or `$GOBIN` when set), so make sure that directory is on your `PATH`. Prebuilt archives for Linux, macOS, and Windows on amd64 and arm64 are on [GitHub Releases](https://github.com/gosuda/gglint/releases), each with a `.sha256` file and a build provenance attestation (`gh attestation verify <archive> --repo gosuda/gglint`). They still need a Go toolchain on `PATH`, because gglint loads packages through `go`. `gglint update` replaces the running binary with the latest release archive for its platform. Before installing, it uses the GitHub CLI to check that the selected tag's commit belongs to `main` and that the archive's build provenance names that exact commit as both its source and signing workflow revision. It needs `gh` on `PATH` and logged in. It does nothing when the binary is already at or past the latest release, and it always installs over a build with no version, such as `(devel)`.
 
+`gglint update` sets a five-minute deadline for download and verification. It stops before replacement if you cancel or another installation changes the executable. If an interrupted process leaves an empty `.update.lock` directory beside the executable, verify that no updater is running before you remove that directory.
+
 [`skills/gglint/SKILL.md`](skills/gglint/SKILL.md) teaches a coding agent to run gglint, read its exit codes and findings, and repair findings without weakening the gate. Install it with `gh skill install gosuda/gglint gglint`, or copy the directory into your agent's skills folder. That command installs from the latest release tag, so it finds the skill only in releases after 0.1.2; until then, pass `--pin <commit>` with a `main` commit that contains the file. The skill expects the `gglint` binary and a Go toolchain on `PATH`.
 
-To release, run `gh workflow run release.yml --ref main -f version=<major.minor.patch>`. The run tags main, builds and smoke-tests the six archives, and publishes the release.
+To release, run `gh workflow run release.yml --ref main -f version=<major.minor.patch>`. The workflow tags main and checks the checksum, module, version, platform and source revision of all six archives. It runs the packaged binary against clean and faulty Go modules on Linux and macOS (amd64 and arm64) and Windows (amd64). Windows arm64 is cross-built and checked without execution. Publication requires all checks to pass.
 
 ## Quick start
 

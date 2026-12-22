@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"runtime"
+	"time"
 
 	"github.com/gosuda/gglint/internal/selfupdate"
 )
@@ -20,6 +21,8 @@ func updateCommand(ctx context.Context, args []string, stdout, stderr io.Writer)
 	if err != nil {
 		return fail(stderr, exitFailure, fmt.Errorf("update: %w", err))
 	}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
+	defer cancel()
 	res, err := selfupdate.Update(ctx, selfupdate.Config{
 		Repo:    selfupdate.Repo,
 		Current: moduleVersion(),
