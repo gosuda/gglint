@@ -2,9 +2,13 @@ package errdrop
 
 import (
 	"go/ast"
+	"go/token"
 	"go/types"
+	"strings"
 
 	"golang.org/x/tools/go/analysis"
+
+	"github.com/gosuda/gglint/internal/flow"
 )
 
 type sticky struct{}
@@ -62,9 +66,12 @@ func stickyStoredField(pass *analysis.Pass, fd *ast.FuncDecl, obj *types.Func) (
 }
 
 func stickyReturnField(pass *analysis.Pass, fd *ast.FuncDecl, recv *types.Var) (string, bool) {
-	field := ""
+	var field *ast.SelectorExpr
 	holds := true
 	ast.Inspect(fd.Body, func(n ast.Node) bool {
+		if !holds {
+			return false
+		}
 		if _, isLit := n.(*ast.FuncLit); isLit {
 			return false
 		}
@@ -72,16 +79,21 @@ func stickyReturnField(pass *analysis.Pass, fd *ast.FuncDecl, recv *types.Var) (
 		if !isRet {
 			return true
 		}
-		if len(ret.Results) != 1 || !returnIsRecvField(pass.TypesInfo, ret.Results[0], recv, &field) {
+		if len(ret.Results) != 1 {
 			holds = false
 			return false
 		}
-		return true
+		field, holds = returnedField(pass.TypesInfo, ret.Results[0], recv, field)
+		return holds
 	})
-	if !holds || field == "" {
+	if !holds || field == nil {
 		return "", false
 	}
-	return field, true
+	key, ok := flow.KeyOf(pass.TypesInfo, field)
+	if !ok || receiverRebound(pass.TypesInfo, fd.Body, key) {
+		return "", false
+	}
+	return field.Sel.Name, true
 }
 
 func stickyRecv(obj *types.Func) *types.Var {
@@ -100,22 +112,72 @@ func stickyErrorResult(obj *types.Func) bool {
 	return isError(sig.Results().At(0).Type())
 }
 
-func returnIsRecvField(info *types.Info, e ast.Expr, recv *types.Var, field *string) bool {
+func returnedField(info *types.Info, e ast.Expr, recv *types.Var, field *ast.SelectorExpr) (*ast.SelectorExpr, bool) {
 	if isNilIdent(info, e) {
-		return true
+		return field, true
 	}
 	sel, ok := ast.Unparen(e).(*ast.SelectorExpr)
 	if !ok {
-		return false
+		return nil, false
 	}
 	id, ok := ast.Unparen(sel.X).(*ast.Ident)
 	if !ok || info.Uses[id] != recv {
+		return nil, false
+	}
+	// A value receiver can retain an error through an embedded pointer,
+	// but a direct field on the receiver copy dies with the call.
+	selected := info.Selections[sel]
+	if selected == nil || selected.Kind() != types.FieldVal || !selected.Indirect() {
+		return nil, false
+	}
+	return sel, field == nil || field.Sel.Name == sel.Sel.Name
+}
+
+// A promoted field may live behind an embedded pointer installed only on
+// the receiver copy. Include captured writes and escapes of the local slot.
+func receiverRebound(info *types.Info, body *ast.BlockStmt, field flow.Key) bool {
+	for n := range ast.Preorder(body) {
+		switch n := n.(type) {
+		case *ast.AssignStmt:
+			if rebindsField(info, field, n.Lhs...) {
+				return true
+			}
+		case *ast.RangeStmt:
+			if rebindsField(info, field, n.Key, n.Value) {
+				return true
+			}
+		case *ast.UnaryExpr:
+			if n.Op == token.AND && rebindsField(info, field, n.X) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func rebindsField(info *types.Info, field flow.Key, targets ...ast.Expr) bool {
+	for _, target := range targets {
+		switch t := ast.Unparen(target).(type) {
+		case *ast.Ident:
+			if info.Uses[t] == field.Root {
+				return true
+			}
+		case *ast.SelectorExpr:
+			if rebindsEmbeddedPointer(info, field, t) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func rebindsEmbeddedPointer(info *types.Info, field flow.Key, sel *ast.SelectorExpr) bool {
+	// Writes through an existing pointer are visible to the caller.
+	if s := info.Selections[sel]; s == nil || s.Indirect() {
 		return false
 	}
-	if *field == "" {
-		*field = sel.Sel.Name
-	}
-	return *field == sel.Sel.Name
+	k, ok := flow.KeyOf(info, sel)
+	return ok && k.Root == field.Root && strings.HasPrefix(field.Path, k.Path+".")
 }
 
 func hasFieldGetter(pass *analysis.Pass, decls []*ast.FuncDecl, objs []*types.Func, self *types.Func, field string) bool {
