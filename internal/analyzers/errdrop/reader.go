@@ -209,11 +209,16 @@ func (r readRequirement) matches(pass *analysis.Pass, as *ast.AssignStmt) bool {
 	if !ok || sel.Sel.Name != r.method {
 		return false
 	}
+	key, ok := r.receiverKey(pass, sel)
+	return ok && key == r.recv && r.matchesCount(pass, call.Args)
+}
+
+func (r readRequirement) receiverKey(pass *analysis.Pass, sel *ast.SelectorExpr) (flow.Key, bool) {
 	key, ok := methodReceiverKey(pass.TypesInfo, sel)
 	if ok && key != r.recv {
 		key = forwardedMethodReceiverKey(pass, sel, key)
 	}
-	return ok && key == r.recv && r.matchesCount(pass, call.Args)
+	return key, ok
 }
 
 // forwardedMethodReceiverKey canonicalizes an override that is a direct
@@ -225,35 +230,47 @@ func forwardedMethodReceiverKey(pass *analysis.Pass, sel *ast.SelectorExpr, key 
 	if selection == nil || selection.Kind() != types.MethodVal || len(selection.Index()) != 1 {
 		return key
 	}
-	method := selection.Obj()
+	fn, forward, ok := directForwardingMethod(pass, selection.Obj(), sel.Sel.Name)
+	if !ok {
+		return key
+	}
+	recv := receiverObject(pass.TypesInfo, fn)
+	path, ok := forwardingFieldPath(pass.TypesInfo, forward.X, recv)
+	if !ok {
+		return key
+	}
+	key.Path = path
+	return key
+}
+
+func directForwardingMethod(pass *analysis.Pass, method types.Object, name string) (*ast.FuncDecl, *ast.SelectorExpr, bool) {
 	for _, file := range pass.Files {
 		for _, decl := range file.Decls {
 			fn, ok := decl.(*ast.FuncDecl)
-			if !ok || fn.Body == nil || pass.TypesInfo.Defs[fn.Name] != method || len(fn.Body.List) != 1 {
+			if !ok || pass.TypesInfo.Defs[fn.Name] != method {
 				continue
 			}
-			ret, ok := fn.Body.List[0].(*ast.ReturnStmt)
-			if !ok || len(ret.Results) != 1 {
-				return key
-			}
-			call, ok := ast.Unparen(ret.Results[0]).(*ast.CallExpr)
-			if !ok || len(call.Args) != 0 {
-				return key
-			}
-			forward, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr)
-			if !ok || forward.Sel.Name != sel.Sel.Name {
-				return key
-			}
-			recv := receiverObject(pass.TypesInfo, fn)
-			path, ok := forwardingFieldPath(pass.TypesInfo, forward.X, recv)
-			if !ok {
-				return key
-			}
-			key.Path = path
-			return key
+			forward, ok := directForward(fn, name)
+			return fn, forward, ok
 		}
 	}
-	return key
+	return nil, nil, false
+}
+
+func directForward(fn *ast.FuncDecl, name string) (*ast.SelectorExpr, bool) {
+	if fn.Body == nil || len(fn.Body.List) != 1 {
+		return nil, false
+	}
+	ret, ok := fn.Body.List[0].(*ast.ReturnStmt)
+	if !ok || len(ret.Results) != 1 {
+		return nil, false
+	}
+	call, ok := ast.Unparen(ret.Results[0]).(*ast.CallExpr)
+	if !ok || len(call.Args) != 0 {
+		return nil, false
+	}
+	forward, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr)
+	return forward, ok && forward.Sel.Name == name
 }
 
 func receiverObject(info *types.Info, fn *ast.FuncDecl) types.Object {
