@@ -443,15 +443,44 @@ func mapShortenedLine(ctx context.Context, edit diffHunk, offset int, lexical *l
 	}
 	needle := strings.TrimSpace(edit.sourceLines[offset])
 	mapping := editMapping{edit: edit, lexical: lexical, file: editFile, requiredComments: required}
-	ordinal := survivingLineOrdinal(ctx, edit, offset, needle, mapping)
 	matches := survivingDestinationLines(ctx, needle, edit, mapping, offset)
 	if len(matches) == 0 {
 		return hunk{}, false
 	}
+	if mapped, decided, ok := alignedShortenedMatch(edit, offset, needle, matches); decided {
+		if !ok {
+			return hunk{}, false
+		}
+		return mapped, true
+	}
+	ordinal := survivingLineOrdinal(ctx, edit, offset, needle, mapping)
 	if ordinal >= len(matches) {
 		ordinal = len(matches) - 1
 	}
 	return hunk{edit.destStart + matches[ordinal], 1}, true
+}
+
+func alignedShortenedMatch(edit diffHunk, offset int, needle string, matches []int) (hunk, bool, bool) {
+	if !hasDuplicateLine(edit.sourceLines, offset, needle) && len(matches) <= 1 {
+		return hunk{}, false, false
+	}
+	aligned, applicable, ok := alignedShortenedDestination(edit, offset)
+	if !applicable {
+		return hunk{}, false, false
+	}
+	if !ok || !slices.Contains(matches, aligned) {
+		return hunk{}, true, false
+	}
+	return hunk{edit.destStart + aligned, 1}, true, true
+}
+
+func hasDuplicateLine(lines []string, offset int, needle string) bool {
+	for at, line := range lines {
+		if at != offset && strings.TrimSpace(line) == needle {
+			return true
+		}
+	}
+	return false
 }
 
 func survivingLineOrdinal(ctx context.Context, edit diffHunk, offset int, needle string, mapping editMapping) int {
@@ -462,50 +491,66 @@ func survivingLineOrdinal(ctx context.Context, edit diffHunk, offset int, needle
 		}
 		priorMapping := mapping
 		priorMapping.requiredComments = nil
-		if len(anchoredDestinationLines(ctx, needle, edit, priorMapping, prior)) > 0 {
+		if len(survivingDestinationLines(ctx, needle, edit, priorMapping, prior)) > 0 {
 			ordinal++
 		}
 	}
 	return ordinal
 }
 
-func anchoredDestinationLines(ctx context.Context, needle string, edit diffHunk, mapping editMapping, sourceOffset int) []int {
-	matches := survivingDestinationLines(ctx, needle, edit, mapping, sourceOffset)
-	if len(matches) == 0 {
-		return nil
-	}
-	contextNeedles := nearestContextTokens(edit.sourceLines, sourceOffset, needle)
-	if len(contextNeedles) == 0 {
-		return matches
-	}
-	needleTokens := nonCommentTokens(scanContentTokens(needle))
-	if len(needleTokens) == 0 {
-		return nil
-	}
-	orderedNeedles := append(slices.Clone(contextNeedles), needleTokens...)
-	var anchored []int
-	for _, match := range matches {
-		destTokens := nonCommentTokens(scanContentTokens(strings.TrimSpace(edit.destLines[match])))
-		if tokenSequenceOrdered(orderedNeedles, destTokens) {
-			anchored = append(anchored, match)
-		}
-	}
-	return anchored
+type flatContentToken struct {
+	text string
+	line int
 }
 
-func nearestContextTokens(lines []string, offset int, needle string) []string {
-	if offset == 0 {
-		return nil
+func alignedShortenedDestination(edit diffHunk, offset int) (destLine int, applicable, ok bool) {
+	source := flattenContentTokens(edit.sourceLines)
+	dest := flattenContentTokens(edit.destLines)
+	meaningful := meaningfulTokenIndexes(source, offset)
+	if len(meaningful) == 0 {
+		return 0, false, false
 	}
-	line := strings.TrimSpace(lines[offset-1])
-	if line == needle {
-		return nil
+	pairs := lcsTokenPairs(source, dest)
+	bySource := make(map[int]int, len(pairs))
+	for _, pair := range pairs {
+		bySource[pair[0]] = pair[1]
 	}
-	tokens := nonCommentTokens(scanContentTokens(line))
-	if !hasMeaningfulToken(tokens) {
-		return nil
+	destLine = -1
+	for _, sourceIndex := range meaningful {
+		destIndex, aligned := bySource[sourceIndex]
+		if !aligned {
+			return 0, true, false
+		}
+		line := dest[destIndex].line
+		if destLine == -1 {
+			destLine = line
+		} else if destLine != line {
+			return 0, true, false
+		}
 	}
-	return tokens
+	return destLine, true, true
+}
+
+func flattenContentTokens(lines []string) []flatContentToken {
+	var out []flatContentToken
+	for line, text := range lines {
+		for _, token := range scanContentTokens(strings.TrimSpace(text)) {
+			if !token.comment {
+				out = append(out, flatContentToken{text: token.text, line: line})
+			}
+		}
+	}
+	return out
+}
+
+func meaningfulTokenIndexes(tokens []flatContentToken, line int) []int {
+	var out []int
+	for at, token := range tokens {
+		if token.line == line && hasMeaningfulToken([]string{token.text}) {
+			out = append(out, at)
+		}
+	}
+	return out
 }
 
 func hasMeaningfulToken(tokens []string) bool {
@@ -519,14 +564,101 @@ func hasMeaningfulToken(tokens []string) bool {
 	})
 }
 
-func tokenSequenceOrdered(needles, haystack []string) bool {
-	at := 0
-	for _, text := range haystack {
-		if at < len(needles) && text == needles[at] {
-			at++
+type tokenSeqRange struct {
+	start int
+	end   int
+}
+
+type tokenAlignment struct {
+	source []flatContentToken
+	dest   []flatContentToken
+	pairs  [][2]int
+}
+
+func lcsTokenPairs(source, dest []flatContentToken) [][2]int {
+	alignment := tokenAlignment{source: source, dest: dest}
+	alignment.align(tokenSeqRange{0, len(source)}, tokenSeqRange{0, len(dest)})
+	return alignment.pairs
+}
+
+func (a *tokenAlignment) align(source, dest tokenSeqRange) {
+	if source.start == source.end || dest.start == dest.end {
+		return
+	}
+	if source.end-source.start == 1 {
+		a.appendSingle(source.start, dest)
+		return
+	}
+	mid := source.start + (source.end-source.start)/2
+	split := a.chooseSplit(source, mid, dest)
+	a.align(tokenSeqRange{source.start, mid}, tokenSeqRange{dest.start, dest.start + split})
+	a.align(tokenSeqRange{mid, source.end}, tokenSeqRange{dest.start + split, dest.end})
+}
+
+func (a *tokenAlignment) appendSingle(sourceAt int, dest tokenSeqRange) {
+	for at := dest.start; at < dest.end; at++ {
+		if a.source[sourceAt].text == a.dest[at].text {
+			a.pairs = append(a.pairs, [2]int{sourceAt, at})
+			return
 		}
 	}
-	return at == len(needles)
+}
+
+func (a *tokenAlignment) chooseSplit(source tokenSeqRange, mid int, dest tokenSeqRange) int {
+	forward := forwardLCSLengths(a.source, a.dest, source.start, mid, dest.start, dest.end)
+	backward := backwardLCSLengths(a.source, a.dest, mid, source.end, dest.start, dest.end)
+	split := 0
+	best := -1
+	for at := range forward {
+		score := forward[at] + backward[at]
+		if score > best {
+			best = score
+			split = at
+		}
+	}
+	return split
+}
+
+func forwardLCSLengths(source, dest []flatContentToken, sourceStart, sourceEnd, destStart, destEnd int) []int {
+	width := destEnd - destStart + 1
+	previous := make([]int, width)
+	current := make([]int, width)
+	for sourceAt := sourceStart; sourceAt < sourceEnd; sourceAt++ {
+		current[0] = 0
+		for destAt := 1; destAt < width; destAt++ {
+			switch {
+			case source[sourceAt].text == dest[destStart+destAt-1].text:
+				current[destAt] = previous[destAt-1] + 1
+			case previous[destAt] >= current[destAt-1]:
+				current[destAt] = previous[destAt]
+			default:
+				current[destAt] = current[destAt-1]
+			}
+		}
+		previous, current = current, previous
+	}
+	return previous
+}
+
+func backwardLCSLengths(source, dest []flatContentToken, sourceStart, sourceEnd, destStart, destEnd int) []int {
+	width := destEnd - destStart + 1
+	previous := make([]int, width)
+	current := make([]int, width)
+	for sourceAt := sourceEnd - 1; sourceAt >= sourceStart; sourceAt-- {
+		current[width-1] = 0
+		for destAt := width - 2; destAt >= 0; destAt-- {
+			switch {
+			case source[sourceAt].text == dest[destStart+destAt].text:
+				current[destAt] = previous[destAt+1] + 1
+			case previous[destAt] >= current[destAt+1]:
+				current[destAt] = previous[destAt]
+			default:
+				current[destAt] = current[destAt+1]
+			}
+		}
+		previous, current = current, previous
+	}
+	return previous
 }
 
 func survivingDestinationLines(ctx context.Context, needle string, edit diffHunk, mapping editMapping, sourceOffset int) []int {

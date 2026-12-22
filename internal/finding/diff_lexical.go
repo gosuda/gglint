@@ -143,11 +143,10 @@ func rawOpeningSurvives(ctx context.Context, mapping editMapping, sourceOffset, 
 	if len(needles) == 0 {
 		return false
 	}
-	destTokens := scanContentTokens(strings.TrimSpace(destPrefix))
-	if !commentsSurvive(mapping.requiredComments, commentTokens(destTokens)) {
+	if !commentsSurvive(mapping.requiredComments, commentTokens(scanContentTokens(strings.TrimSpace(destLine)))) {
 		return false
 	}
-	return tokenSequenceContained(needles, nonCommentTokens(destTokens))
+	return tokenSequenceContained(needles, nonCommentTokens(scanContentTokens(strings.TrimSpace(destPrefix))))
 }
 
 func rawOpeningPrefix(file lexicalFile, lineIndex int, line string, multiline bool) (string, bool) {
