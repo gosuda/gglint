@@ -266,3 +266,39 @@ func unreadPointerEmbeddedForward(s *pointerEmbeddedCopy) error {
 	}
 	return nil
 }
+
+type interfaceScanner struct {
+	io.ByteScanner
+}
+
+func (s interfaceScanner) ReadByte() (byte, error) {
+	return s.ByteScanner.ReadByte()
+}
+
+func unreadInterfaceForward(s *interfaceScanner) error {
+	if _, err := s.ReadByte(); err == nil {
+		s.UnreadByte()
+		return nil
+	}
+	return nil
+}
+
+type readerLayer struct {
+	bufio.Reader
+}
+
+type layeredScanner struct {
+	*readerLayer
+}
+
+func (s layeredScanner) ReadByte() (byte, error) {
+	return s.readerLayer.Reader.ReadByte()
+}
+
+func unreadLayeredForward(s *layeredScanner) error {
+	if _, err := s.ReadByte(); err == nil {
+		s.UnreadByte()
+		return nil
+	}
+	return nil
+}

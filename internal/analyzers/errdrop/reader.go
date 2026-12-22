@@ -250,7 +250,7 @@ func forwardingSharesStorage(info *types.Info, fn *ast.FuncDecl, forward *ast.Se
 	if recv, ok := receiverObject(info, fn).(*types.Var); ok && sharesMemory(recv.Type()) {
 		return true
 	}
-	if sharesMemory(info.TypeOf(forward.X)) {
+	if expressionSharesMemory(info, forward.X) {
 		return true
 	}
 	selection := info.Selections[forward]
@@ -258,6 +258,19 @@ func forwardingSharesStorage(info *types.Info, fn *ast.FuncDecl, forward *ast.Se
 		return false
 	}
 	return selectionSharesMemory(selection)
+}
+
+func expressionSharesMemory(info *types.Info, expr ast.Expr) bool {
+	for {
+		if sharesMemory(info.TypeOf(expr)) {
+			return true
+		}
+		sel, ok := ast.Unparen(expr).(*ast.SelectorExpr)
+		if !ok {
+			return false
+		}
+		expr = sel.X
+	}
 }
 
 func selectionSharesMemory(selection *types.Selection) bool {
