@@ -367,14 +367,17 @@ func requiredComments(selected diffHunk, line int) []string {
 	}
 	afterTokens := scanContentTokens(strings.TrimSpace(selected.destLines[offset]))
 	after := commentTokens(afterTokens)
-	if len(nonCommentTokens(afterTokens)) == 0 {
-		return after
-	}
 	if selected.sourceCount != selected.destCount || offset >= len(selected.sourceLines) {
 		return after
 	}
 	before := commentTokens(scanContentTokens(strings.TrimSpace(selected.sourceLines[offset])))
-	return commentsAdded(before, after)
+	if added := commentsAdded(before, after); len(added) != 0 {
+		return added
+	}
+	if len(nonCommentTokens(afterTokens)) == 0 {
+		return after
+	}
+	return nil
 }
 
 func commentsAdded(before, after []string) []string {

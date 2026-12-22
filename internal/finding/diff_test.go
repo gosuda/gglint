@@ -393,6 +393,16 @@ func TestTwoDotRangeKeepsRetainedCommentAfterCompactedComma(t *testing.T) {
 	}
 }
 
+func TestTwoDotRangeKeepsAddedCommentWhenPreexistingCommentIsRemoved(t *testing.T) {
+	t.Chdir(t.TempDir())
+	base := "package p\n\nfunc f() {\n\t/* setup */\n\tprintln(1)\n}\n"
+	right := strings.Replace(base, "\t/* setup */", "\t/* setup */ // TODO: validate input", 1)
+	joined := "package p\n\nfunc f() {\n\tprintln(1) // TODO: validate input\n}\n"
+	if got := shortenedReplacementFindings(t, base, right, joined); len(got) != 1 {
+		t.Fatalf("lost retained TODO after removal of a preexisting block comment: %v", got)
+	}
+}
+
 func TestTwoDotRangeKeepsCodeWhenPreexistingCommentIsRemoved(t *testing.T) {
 	t.Chdir(t.TempDir())
 	base := "package p\n\nfunc f() {\n\tprintln(\n\t\t\"ready\", // debug note\n\t)\n}\n"
