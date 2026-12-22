@@ -205,7 +205,7 @@ func TestRecordPushesRejectsBareSelfLinkedExportedPullTarget(t *testing.T) {
 //go:linkname pull p.Export
 func pull(n int) int
 
-//go:linkname Export Export
+//go:linkname Export ` + "Export" + `
 func Export(n int) int { return n }
 `
 	fset := token.NewFileSet()
