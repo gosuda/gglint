@@ -249,6 +249,65 @@ func TestTwoDotRangeDropsIdentifierPrefixInShorterReplacement(t *testing.T) {
 	}
 }
 
+func shortenedReplacementFindings(t *testing.T, base, right, joined string) []finding.Finding {
+	t.Helper()
+	repo := committedRepo(t, map[string]string{"p.go": base})
+	path := filepath.Join(repo, "p.go")
+	writeFile(t, path, right)
+	git(t, repo, "commit", "-qam", "select replacement line")
+	writeFile(t, path, joined)
+	rev, err := finding.ResolveRevision(t.Context(), repo, "HEAD~1..HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	in := []finding.Finding{{Rule: "r", Pos: at(path, 4, 1)}}
+	return process(t, in, finding.Options{WorkDir: repo, NewFromRev: rev})
+}
+
+func TestTwoDotRangeKeepsCompactedStatement(t *testing.T) {
+	t.Chdir(t.TempDir())
+	base := "package p\n\nfunc f() {\n\tregister(func() {\n\t\tprintln(1)\n\t\tpanic(\"ready\")\n\t})\n}\n"
+	right := strings.Replace(base, "ready", "TODO", 1)
+	joined := "package p\n\nfunc f() {\n\tregister(func() { println(1); panic(\"TODO\") })\n}\n"
+	if got := shortenedReplacementFindings(t, base, right, joined); len(got) != 1 {
+		t.Fatalf("lost compacted statement diagnostic: %v", got)
+	}
+}
+
+func TestTwoDotRangeKeepsMovedComment(t *testing.T) {
+	t.Chdir(t.TempDir())
+	base := "package p\n\nfunc f() {\n\tprintln(1)\n}\n"
+	right := strings.Replace(base, "\tprintln(1)\n", "\tprintln(1)\n\t// TODO: finish the parser\n", 1)
+	joined := strings.Replace(base, "\tprintln(1)\n", "\tprintln(1) // TODO: finish the parser\n", 1)
+	if got := shortenedReplacementFindings(t, base, right, joined); len(got) != 1 {
+		t.Fatalf("lost moved comment diagnostic: %v", got)
+	}
+	deleted := base
+	if got := shortenedReplacementFindings(t, base, right, deleted); len(got) != 0 {
+		t.Fatalf("kept deleted comment diagnostic: %v", got)
+	}
+}
+
+func TestTwoDotRangeKeepsJoinedRawString(t *testing.T) {
+	t.Chdir(t.TempDir())
+	base := "package p\n\nfunc f() {\n\tpanic(`\nLater\n`)\n}\n"
+	right := strings.Replace(base, "Later", "TODO", 1)
+	joined := "package p\n\nfunc f() {\n\tpanic(`TODO`)\n}\n"
+	if got := shortenedReplacementFindings(t, base, right, joined); len(got) != 1 {
+		t.Fatalf("lost joined raw-string diagnostic: %v", got)
+	}
+}
+
+func TestTwoDotRangeDropsNoncontiguousTokenMatch(t *testing.T) {
+	t.Chdir(t.TempDir())
+	base := "package p\n\nfunc f() {\n\tprintln(\n\t\tx,\n\t)\n}\n"
+	right := strings.Replace(base, "\t\tx,", "\t\tx + y,", 1)
+	joined := "package p\n\nfunc f() {\n\tprintln(x + 1, y) // TODO: revisit output\n}\n"
+	if got := shortenedReplacementFindings(t, base, right, joined); len(got) != 0 {
+		t.Fatalf("kept diagnostic for split token sequence: %v", got)
+	}
+}
+
 func TestTwoDotRangeExcludesChangesAfterRightEndpoint(t *testing.T) {
 	t.Chdir(t.TempDir())
 	repo := committedRepo(t, map[string]string{"p.go": fiveLines})

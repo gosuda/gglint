@@ -417,21 +417,24 @@ func contentSurvives(source, dest string) bool {
 	if len(needles) == 0 {
 		return false
 	}
-	return tokenSubsequence(needles, scanContentTokens(dest))
+	if tokenSequenceContained(needles, scanContentTokens(dest)) {
+		return true
+	}
+	return rawStringContentSurvives(source, dest)
 }
 
 func scanContentTokens(src string) []string {
 	fset := token.NewFileSet()
 	file := fset.AddFile("", fset.Base(), len(src))
 	var scan scanner.Scanner
-	scan.Init(file, []byte(src), nil, 0)
+	scan.Init(file, []byte(src), nil, scanner.ScanComments)
 	var tokens []string
 	for {
 		_, tok, lit := scan.Scan()
 		if tok == token.EOF {
 			return tokens
 		}
-		if tok == token.ILLEGAL {
+		if tok == token.ILLEGAL || (tok == token.SEMICOLON && lit == "\n") {
 			continue
 		}
 		if lit != "" {
@@ -442,17 +445,49 @@ func scanContentTokens(src string) []string {
 	}
 }
 
-func tokenSubsequence(needles, haystack []string) bool {
-	at := 0
-	for _, tok := range haystack {
-		if tok == needles[at] {
+func tokenSequenceContained(needles, haystack []string) bool {
+	for start := range haystack {
+		at := 0
+		for at < len(needles) && start+at < len(haystack) && haystack[start+at] == needles[at] {
 			at++
-			if at == len(needles) {
-				return true
-			}
+		}
+		if at == len(needles) {
+			return true
 		}
 	}
 	return false
+}
+
+func rawStringContentSurvives(source, dest string) bool {
+	if !strings.Contains(source, "`") && !strings.Contains(dest, "`") {
+		return false
+	}
+	needle := strings.Trim(source, " \t`")
+	if needle == "" {
+		return false
+	}
+	return containsTokenText(dest, needle)
+}
+
+func containsTokenText(text, needle string) bool {
+	for offset := 0; ; {
+		at := strings.Index(text[offset:], needle)
+		if at < 0 {
+			return false
+		}
+		at += offset
+		before := at == 0 || !isTokenRune(rune(text[at-1]))
+		afterAt := at + len(needle)
+		after := afterAt == len(text) || !isTokenRune(rune(text[afterAt]))
+		if before && after {
+			return true
+		}
+		offset = at + 1
+	}
+}
+
+func isTokenRune(r rune) bool {
+	return r == '_' || '0' <= r && r <= '9' || 'a' <= r && r <= 'z' || 'A' <= r && r <= 'Z'
 }
 
 func mergeHunks(input []hunk) []hunk {
