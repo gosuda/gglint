@@ -2,6 +2,7 @@ package wgstate
 
 import (
 	"go/ast"
+	"go/constant"
 	"go/token"
 	"go/types"
 
@@ -26,7 +27,7 @@ func runDoneskip(pass *analysis.Pass) (any, error) {
 			if s.Body == nil || s.Body.Body == nil {
 				continue
 			}
-			checkDoneskip(pass, s.Body)
+			checkDoneskip(pass, fn, s.Site, s.Body)
 		}
 	})
 	return nil, nil
@@ -38,15 +39,89 @@ type doneCall struct {
 	pos  token.Pos
 }
 
-func checkDoneskip(pass *analysis.Pass, lit *ast.FuncLit) {
+func checkDoneskip(pass *analysis.Pass, fn, site ast.Node, lit *ast.FuncLit) {
 	dones := collectDones(pass.TypesInfo, lit)
 	if len(dones) == 0 {
 		return
 	}
 	g := flow.NewGraph(pass, lit)
 	for _, d := range dones {
-		checkRelease(pass, lit, g, d)
+		spawnSetup := spawnSetupReaches(pass, fn, site, d.key)
+		checkRelease(pass, lit, g, d, spawnSetup)
 	}
+}
+
+func callbackSetupReaches(info *types.Info, g *flow.Graph, lit *ast.FuncLit, key flow.Key, ret *ast.ReturnStmt) bool {
+	reaches := false
+	ast.Inspect(lit.Body, func(n ast.Node) bool {
+		if reaches {
+			return false
+		}
+		if _, nested := n.(*ast.FuncLit); nested {
+			return false
+		}
+		call, ok := n.(*ast.CallExpr)
+		if !ok {
+			return true
+		}
+		k, _, same := wgKey(info, call, "Add")
+		if same && k == key && positiveAddArgument(info, call) && g.Reaches(call, ret, nil) {
+			reaches = true
+			return false
+		}
+		return true
+	})
+	return reaches
+}
+
+func spawnSetupReaches(pass *analysis.Pass, fn, site ast.Node, key flow.Key) bool {
+	graph := flow.NewGraph(pass, fn)
+	if graph == nil {
+		return false
+	}
+	search := setupSearch{info: pass.TypesInfo, graph: graph, site: site, key: key, root: fn}
+	ast.Inspect(fn, search.visit)
+	return search.found
+}
+
+type setupSearch struct {
+	info  *types.Info
+	graph *flow.Graph
+	site  ast.Node
+	key   flow.Key
+	root  ast.Node
+	found bool
+}
+
+func (s *setupSearch) visit(n ast.Node) bool {
+	if s.found {
+		return false
+	}
+	if n != s.root {
+		if _, nested := n.(*ast.FuncLit); nested {
+			return false
+		}
+	}
+	if call, ok := n.(*ast.CallExpr); ok && s.reachesSpawn(call) {
+		s.found = true
+	}
+	return true
+}
+
+func (s *setupSearch) reachesSpawn(call *ast.CallExpr) bool {
+	k, _, same := wgKey(s.info, call, "Add")
+	if !same || k != s.key || !positiveAddArgument(s.info, call) {
+		return false
+	}
+	return s.graph.Reaches(call, s.site, nil)
+}
+
+func positiveAddArgument(info *types.Info, call *ast.CallExpr) bool {
+	if len(call.Args) != 1 {
+		return false
+	}
+	value := info.Types[call.Args[0]].Value
+	return value != nil && constant.Sign(value) > 0
 }
 
 // Keep the last possible release for each key, in first-seen order.
@@ -86,7 +161,7 @@ func releaseCall(n ast.Node) *ast.CallExpr {
 	return nil
 }
 
-func checkRelease(pass *analysis.Pass, lit *ast.FuncLit, g *flow.Graph, d doneCall) {
+func checkRelease(pass *analysis.Pass, lit *ast.FuncLit, g *flow.Graph, d doneCall, spawnSetup bool) {
 	info := pass.TypesInfo
 	transfer := func(n ast.Node, covered bool) bool {
 		return covered || coversReturn(info, n, d.key)
@@ -94,7 +169,7 @@ func checkRelease(pass *analysis.Pass, lit *ast.FuncLit, g *flow.Graph, d doneCa
 	// A release or registered defer must cover every incoming path.
 	flow.Forward(g, false, transfer, func(a, b bool) bool { return a && b }, func(n ast.Node, covered bool) {
 		ret, ok := n.(*ast.ReturnStmt)
-		if !ok || covered || d.pos < ret.End() || laterCallbackLocal(info, lit, d.key, ret) {
+		if !ok || !reportableReturn(info, g, lit, d, ret, covered, spawnSetup) {
 			return
 		}
 		if loop := enclosingLoop(lit, ret); loop != nil && loopHasContinuingDone(info, loop, d.key) {
@@ -102,6 +177,13 @@ func checkRelease(pass *analysis.Pass, lit *ast.FuncLit, g *flow.Graph, d doneCa
 		}
 		pass.Reportf(ret.Pos(), "this return skips %s.Done(), so any Wait on it blocks forever: defer the Done call", d.text)
 	})
+}
+
+func reportableReturn(info *types.Info, g *flow.Graph, lit *ast.FuncLit, d doneCall, ret *ast.ReturnStmt, covered, spawnSetup bool) bool {
+	if covered || d.pos < ret.End() || laterCallbackLocal(info, lit, d.key, ret) {
+		return false
+	}
+	return spawnSetup || callbackSetupReaches(info, g, lit, d.key, ret)
 }
 
 func laterCallbackLocal(info *types.Info, lit *ast.FuncLit, key flow.Key, ret *ast.ReturnStmt) bool {

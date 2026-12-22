@@ -8,6 +8,7 @@ import (
 	"golang.org/x/tools/go/analysis"
 	"golang.org/x/tools/go/analysis/passes/ctrlflow"
 	"golang.org/x/tools/go/analysis/passes/inspect"
+	"golang.org/x/tools/go/ast/astutil"
 	"golang.org/x/tools/go/types/typeutil"
 
 	"github.com/gosuda/gglint/internal/flow"
@@ -48,8 +49,8 @@ func checkGroupCall(pass *analysis.Pass, call *ast.CallExpr) {
 	if !ok || sp.Group.Root == nil || sp.Body == nil || sp.Body.Body == nil {
 		return
 	}
-	original := originalGroupKey(pass.TypesInfo, pass.Files, sp.Group)
-	waits, writes := groupWaitSites(pass.TypesInfo, sp.Body, sp.Group, original)
+	original := originalGroupKey(pass.TypesInfo, pass.Files, sp.Group, sp.Site)
+	waits, writes := groupWaitSites(pass.TypesInfo, pass.Files, sp.Body, sp.Group, original)
 	if len(waits) == 0 {
 		return
 	}
@@ -87,7 +88,7 @@ const (
 	writeReplace
 )
 
-func groupWaitSites(info *types.Info, lit *ast.FuncLit, k, original flow.Key) (waitsOut []*ast.CallExpr, writesOut map[ast.Node]receiverWrite) {
+func groupWaitSites(info *types.Info, files []*ast.File, lit *ast.FuncLit, k, original flow.Key) (waitsOut []*ast.CallExpr, writesOut map[ast.Node]receiverWrite) {
 	var waits []*ast.CallExpr
 	writes := make(map[ast.Node]receiverWrite)
 	ast.Inspect(lit.Body, func(n ast.Node) bool {
@@ -100,7 +101,7 @@ func groupWaitSites(info *types.Info, lit *ast.FuncLit, k, original flow.Key) (w
 			}
 		case *ast.AssignStmt:
 			if flow.Assigns(info, n, k) {
-				writes[n] = assignmentWrite(info, n, k, original)
+				writes[n] = assignmentWrite(info, files, n, k, original)
 			}
 		case *ast.RangeStmt:
 			if flow.Assigns(info, n, k) {
@@ -115,16 +116,187 @@ func groupWaitSites(info *types.Info, lit *ast.FuncLit, k, original flow.Key) (w
 	return waits, writes
 }
 
-func originalGroupKey(info *types.Info, files []*ast.File, key flow.Key) flow.Key {
+func originalGroupKey(info *types.Info, files []*ast.File, key flow.Key, site ast.Node) flow.Key {
 	if key.Path != "" {
 		return key
 	}
-	if rhs := definingValue(info, files, key.Root); rhs != nil {
+	rhs, uncertain := reachingBinding(info, files, key.Root, site)
+	if uncertain {
+		return key
+	}
+	if rhs == nil {
+		rhs = definingValue(info, files, key.Root)
+	}
+	if rhs != nil {
 		if pointee, ok := addressedObject(info, rhs); ok {
 			return pointee
 		}
 	}
 	return key
+}
+
+type bindingValue struct {
+	stmt ast.Stmt
+	rhs  ast.Expr
+	pos  token.Pos
+}
+
+// reachingBinding finds the latest binding that structurally dominates the
+// launch. A write that can intervene without dominating the launch makes the
+// receiver unknown rather than letting an old initializer stand in for it.
+func reachingBinding(info *types.Info, files []*ast.File, root types.Object, site ast.Node) (ast.Expr, bool) {
+	file := fileAt(files, site.Pos())
+	if file == nil {
+		return nil, true
+	}
+	search := bindingSearch{
+		info:    info,
+		root:    root,
+		parents: parentMap(file),
+		site:    site,
+	}
+	ast.Inspect(file, search.visit)
+	return search.result()
+}
+
+type bindingSearch struct {
+	info      *types.Info
+	root      types.Object
+	parents   map[ast.Node]ast.Node
+	site      ast.Node
+	best      *bindingValue
+	uncertain bool
+}
+
+func (s *bindingSearch) visit(n ast.Node) bool {
+	switch n := n.(type) {
+	case *ast.AssignStmt:
+		s.collect(n, n.Lhs, n.Rhs)
+	case *ast.DeclStmt:
+		s.collectDecl(n)
+	}
+	return true
+}
+
+func (s *bindingSearch) collectDecl(stmt *ast.DeclStmt) {
+	gd, ok := stmt.Decl.(*ast.GenDecl)
+	if !ok {
+		return
+	}
+	for _, spec := range gd.Specs {
+		if vs, ok := spec.(*ast.ValueSpec); ok {
+			s.collect(stmt, identExprs(vs.Names), vs.Values)
+		}
+	}
+}
+
+func (s *bindingSearch) collect(stmt ast.Stmt, lhs, rhs []ast.Expr) {
+	if stmt.Pos() >= s.site.Pos() {
+		return
+	}
+	value := boundRHS(s.info, lhs, rhs, s.root)
+	if value == nil {
+		return
+	}
+	b := bindingValue{stmt: stmt, rhs: value, pos: stmt.Pos()}
+	if statementDominates(s.parents, stmt, s.site) {
+		s.recordDominating(b)
+		return
+	}
+	if s.best == nil || b.pos > s.best.pos {
+		s.uncertain = true
+	}
+}
+
+func (s *bindingSearch) recordDominating(b bindingValue) {
+	if s.best != nil && b.pos <= s.best.pos {
+		return
+	}
+	latest := b
+	s.best = &latest
+}
+
+func (s *bindingSearch) result() (ast.Expr, bool) {
+	if s.uncertain {
+		return nil, true
+	}
+	if s.best == nil {
+		return nil, false
+	}
+	return s.best.rhs, false
+}
+
+func fileAt(files []*ast.File, pos token.Pos) *ast.File {
+	for _, file := range files {
+		if file.Pos() <= pos && pos < file.End() {
+			return file
+		}
+	}
+	return nil
+}
+
+func boundRHS(info *types.Info, lhs, rhs []ast.Expr, root types.Object) ast.Expr {
+	if len(lhs) != len(rhs) {
+		return nil
+	}
+	for i, target := range lhs {
+		id, ok := ast.Unparen(target).(*ast.Ident)
+		if ok && (info.Defs[id] == root || info.Uses[id] == root) {
+			return rhs[i]
+		}
+	}
+	return nil
+}
+
+func parentMap(file *ast.File) map[ast.Node]ast.Node {
+	parents := make(map[ast.Node]ast.Node)
+	astutil.Apply(file, func(c *astutil.Cursor) bool {
+		if parent := c.Parent(); parent != nil {
+			parents[c.Node()] = parent
+		}
+		return true
+	}, nil)
+	return parents
+}
+
+func statementDominates(parents map[ast.Node]ast.Node, stmt, site ast.Node) bool {
+	for cur := site; cur != nil; {
+		if _, nested := cur.(*ast.FuncLit); nested {
+			return false
+		}
+		dominates, decided := dominationAtBlock(parents, stmt, cur)
+		if decided {
+			return dominates
+		}
+		cur = parents[cur]
+	}
+	return false
+}
+
+func dominationAtBlock(parents map[ast.Node]ast.Node, stmt, cur ast.Node) (dominates, decided bool) {
+	parent := parents[cur]
+	block, ok := parent.(*ast.BlockStmt)
+	if !ok {
+		return false, false
+	}
+	before, after := statementIndices(block, stmt, cur)
+	if before < 0 || after < 0 {
+		return false, false
+	}
+	return before < after, true
+}
+
+func statementIndices(block *ast.BlockStmt, stmt, cur ast.Node) (before, after int) {
+	before, after = -1, -1
+	for i, child := range block.List {
+		if child == stmt {
+			before = i
+		}
+		if child == cur {
+			after = i
+		}
+	}
+	return before, after
 }
 
 func definingValue(info *types.Info, files []*ast.File, root types.Object) ast.Expr {
@@ -178,7 +350,7 @@ func addressedObject(info *types.Info, rhs ast.Expr) (flow.Key, bool) {
 	return flow.KeyOf(info, u.X)
 }
 
-func assignmentWrite(info *types.Info, assign *ast.AssignStmt, key, original flow.Key) receiverWrite {
+func assignmentWrite(info *types.Info, files []*ast.File, assign *ast.AssignStmt, key, original flow.Key) receiverWrite {
 	out := writeNone
 	for i, lhs := range assign.Lhs {
 		if !targetMatches(info, lhs, key) {
@@ -187,7 +359,7 @@ func assignmentWrite(info *types.Info, assign *ast.AssignStmt, key, original flo
 		if len(assign.Lhs) != len(assign.Rhs) {
 			return writeUnknown
 		}
-		out = maxWrite(out, rhsWrite(info, assign.Rhs[i], original))
+		out = maxWrite(out, rhsWrite(info, files, assign.Rhs[i], original))
 	}
 	if out == writeNone {
 		return writeUnknown
@@ -200,7 +372,11 @@ func targetMatches(info *types.Info, lhs ast.Expr, key flow.Key) bool {
 	return ok && k.Root == key.Root && (k.Path == key.Path || len(key.Path) > len(k.Path) && key.Path[:len(k.Path)+1] == k.Path+".")
 }
 
-func rhsWrite(info *types.Info, rhs ast.Expr, original flow.Key) receiverWrite {
+func rhsWrite(info *types.Info, files []*ast.File, rhs ast.Expr, original flow.Key) receiverWrite {
+	return rhsWriteDepth(info, files, rhs, original, 0)
+}
+
+func rhsWriteDepth(info *types.Info, files []*ast.File, rhs ast.Expr, original flow.Key, depth int) receiverWrite {
 	switch x := ast.Unparen(rhs).(type) {
 	case *ast.UnaryExpr:
 		if x.Op != token.AND {
@@ -221,8 +397,63 @@ func rhsWrite(info *types.Info, rhs ast.Expr, original flow.Key) receiverWrite {
 		if isNewCall(info, x) {
 			return writeReplace
 		}
+	case *ast.Ident:
+		return identWrite(info, files, x, original, depth)
 	}
 	return writeUnknown
+}
+
+func identWrite(info *types.Info, files []*ast.File, id *ast.Ident, original flow.Key, depth int) receiverWrite {
+	if depth >= 4 {
+		return writeUnknown
+	}
+	obj, ok := info.Uses[id].(*types.Var)
+	if !ok || objectReassigned(info, files, obj) {
+		return writeUnknown
+	}
+	bound := definingValue(info, files, obj)
+	if bound == nil {
+		return writeUnknown
+	}
+	return rhsWriteDepth(info, files, bound, original, depth+1)
+}
+
+func objectReassigned(info *types.Info, files []*ast.File, obj types.Object) bool {
+	for _, file := range files {
+		if objectReassignedInFile(info, file, obj) {
+			return true
+		}
+	}
+	return false
+}
+
+func objectReassignedInFile(info *types.Info, file *ast.File, obj types.Object) bool {
+	reassigned := false
+	ast.Inspect(file, func(n ast.Node) bool {
+		if reassigned {
+			return false
+		}
+		if assignmentReassigns(info, n, obj) {
+			reassigned = true
+			return false
+		}
+		return true
+	})
+	return reassigned
+}
+
+func assignmentReassigns(info *types.Info, n ast.Node, obj types.Object) bool {
+	assign, ok := n.(*ast.AssignStmt)
+	if !ok {
+		return false
+	}
+	for _, target := range assign.Lhs {
+		id, ok := ast.Unparen(target).(*ast.Ident)
+		if ok && info.Uses[id] == obj {
+			return true
+		}
+	}
+	return false
 }
 
 func isNewCall(info *types.Info, call *ast.CallExpr) bool {

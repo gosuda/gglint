@@ -103,3 +103,25 @@ func rangeReceiverCanBeEmpty(groups []*errgroup.Group) error {
 	})
 	return g.Wait()
 }
+
+func reboundBeforeLaunch() error {
+	var a, b errgroup.Group
+	p := &a
+	p = &b
+	p.Go(func() error {
+		p = &a
+		return p.Wait()
+	})
+	return b.Wait()
+}
+
+func localAllocationAlias() error {
+	var g errgroup.Group
+	p := &g
+	p.Go(func() error {
+		other := new(errgroup.Group)
+		p = other
+		return p.Wait()
+	})
+	return g.Wait()
+}

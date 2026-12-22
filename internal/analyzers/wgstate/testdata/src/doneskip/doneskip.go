@@ -242,3 +242,16 @@ func doneskipLoopBreakBad(next func() bool) {
 	}()
 	wg.Wait()
 }
+
+func packageGroupBelowWithoutSetup(stop bool) {
+	go func() {
+		if stop {
+			return
+		}
+		uninitializedBelowWG.Add(1)
+		defer uninitializedBelowWG.Done()
+	}()
+	uninitializedBelowWG.Wait()
+}
+
+var uninitializedBelowWG sync.WaitGroup

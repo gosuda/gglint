@@ -45,6 +45,27 @@ func deferloopFreshSilent(n int) {
 	}
 }
 
+func deferloopFreshStructFieldSilent() {
+	for range 2 {
+		var s struct{ mu sync.Mutex }
+		for range 2 {
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			break
+		}
+	}
+}
+
+type deferloopMutexAlias = sync.Mutex
+
+func deferloopFreshAliasSilent() {
+	for range 2 {
+		var mu deferloopMutexAlias
+		mu.Lock()
+		defer mu.Unlock()
+	}
+}
+
 func deferloopUnlockedSilent(xs []int) {
 	var mu sync.RWMutex
 	for i := 0; i < len(xs); i++ {

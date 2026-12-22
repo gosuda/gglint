@@ -115,11 +115,45 @@ func freshZeroStorage(info *types.Info, spec *ast.ValueSpec, key flow.Key) bool 
 		return false
 	}
 	for _, id := range spec.Names {
-		if declaresRoot(info, id, key) && isMutexValue(info.TypeOf(id)) {
+		if declaresRoot(info, id, key) && freshMutexAtPath(info.TypeOf(id), key.Path) {
 			return true
 		}
 	}
 	return false
+}
+
+// freshMutexAtPath reports whether a zero value of root owns fresh storage
+// for the receiver path. Every step must be a by-value field: a pointer field
+// can still name shared mutex storage even when its containing struct is new.
+func freshMutexAtPath(root types.Type, path string) bool {
+	if path == "" {
+		return isMutexValue(root)
+	}
+	current := types.Unalias(root)
+	for _, name := range strings.Split(strings.TrimPrefix(path, "."), ".") {
+		st, ok := current.Underlying().(*types.Struct)
+		if !ok {
+			return false
+		}
+		field := structField(st, name)
+		if field == nil {
+			return false
+		}
+		current = types.Unalias(field.Type())
+		if _, pointer := current.Underlying().(*types.Pointer); pointer {
+			return false
+		}
+	}
+	return isMutexValue(current)
+}
+
+func structField(st *types.Struct, name string) *types.Var {
+	for i := range st.NumFields() {
+		if st.Field(i).Name() == name {
+			return st.Field(i)
+		}
+	}
+	return nil
 }
 
 func freshMutexInitializer(info *types.Info, rhs ast.Expr) bool {
@@ -165,7 +199,7 @@ func freshMutexAddress(info *types.Info, u *ast.UnaryExpr) bool {
 }
 
 func isMutexValue(t types.Type) bool {
-	n, ok := t.(*types.Named)
+	n, ok := types.Unalias(t).(*types.Named)
 	if !ok || n.Obj() == nil || n.Obj().Pkg() == nil {
 		return false
 	}
