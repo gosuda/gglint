@@ -62,7 +62,7 @@ func checkGroupCall(pass *analysis.Pass, call *ast.CallExpr) {
 	})
 }
 
-func groupWaitSites(info *types.Info, lit *ast.FuncLit, k flow.Key) ([]*ast.CallExpr, map[ast.Node]bool) {
+func groupWaitSites(info *types.Info, lit *ast.FuncLit, k flow.Key) (waitsOut []*ast.CallExpr, writesOut map[ast.Node]bool) {
 	var waits []*ast.CallExpr
 	writes := make(map[ast.Node]bool)
 	ast.Inspect(lit.Body, func(n ast.Node) bool {

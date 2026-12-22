@@ -178,7 +178,10 @@ func GroupSpawn(info *types.Info, call *ast.CallExpr) (Spawn, bool) {
 	switch callee.FullName() {
 	case "(*sync.WaitGroup).Go", "(*golang.org/x/sync/errgroup.Group).Go", "(*golang.org/x/sync/errgroup.Group).TryGo":
 		key, _ := MethodKey(info, call)
-		body, _ := ast.Unparen(call.Args[len(call.Args)-1]).(*ast.FuncLit)
+		var body *ast.FuncLit
+		if lit, ok := ast.Unparen(call.Args[len(call.Args)-1]).(*ast.FuncLit); ok {
+			body = lit
+		}
 		return Spawn{Site: call, Body: body, Group: key}, true
 	}
 	return Spawn{}, false

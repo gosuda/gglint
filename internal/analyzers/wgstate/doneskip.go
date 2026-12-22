@@ -79,8 +79,9 @@ func releaseCall(n ast.Node) *ast.CallExpr {
 	case *ast.DeferStmt:
 		return n.Call
 	case *ast.ExprStmt:
-		call, _ := ast.Unparen(n.X).(*ast.CallExpr)
-		return call
+		if call, ok := ast.Unparen(n.X).(*ast.CallExpr); ok {
+			return call
+		}
 	}
 	return nil
 }
