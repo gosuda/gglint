@@ -53,7 +53,7 @@ func Prepare(ctx context.Context, fs []Finding, opts Options) ([]Finding, error)
 	}
 	if opts.NewFromRev != "" {
 		var err error
-		if kept, err = changedSince(ctx, kept, opts.WorkDir, opts.NewFromRev, opts.AnalyzersFiltered); err != nil {
+		if kept, err = changedSince(ctx, kept, opts.WorkDir, opts.NewFromRev); err != nil {
 			return nil, err
 		}
 	}

@@ -13,9 +13,12 @@ import (
 	"strings"
 )
 
-var errOptionRevision = errors.New("diff: revision must not start with '-'")
+var (
+	errOptionRevision  = errors.New("diff: revision must not start with '-'")
+	errOutsideWorkTree = errors.New("outside the work tree")
+)
 
-// ResolveRevision pins the tree or endpoint trees before a run can edit any files.
+// ResolveRevision pins the comparison tree before a run can edit any files.
 func ResolveRevision(ctx context.Context, dir, rev string) (string, error) {
 	if strings.HasPrefix(rev, "-") {
 		return "", errOptionRevision
@@ -31,44 +34,53 @@ func ResolveRevision(ctx context.Context, dir, rev string) (string, error) {
 }
 
 func resolvePinned(ctx context.Context, dir, rev string) (string, error) {
-	left, right, three, ranged := splitRange(rev)
-	if !ranged {
-		object, err := resolveObject(ctx, dir, rev)
-		if err != nil {
-			return "", err
-		}
+	// Dots can be part of a revision selector. Prefer a complete object name
+	// over range splitting, as Git does.
+	if object, err := resolveObject(ctx, dir, rev); err == nil {
 		return peelRevision(ctx, dir, object, "tree")
 	}
-	leftEnd, err := resolveEndpoint(ctx, dir, left)
+	left, right, three, ranged := splitRange(rev)
+	if !ranged {
+		_, err := resolveObject(ctx, dir, rev)
+		return "", err
+	}
+	leftEnd, err := resolveEndpoint(ctx, dir, left, three)
 	if err != nil {
 		return "", err
 	}
-	rightEnd, err := resolveEndpoint(ctx, dir, right)
+	rightEnd, err := resolveEndpoint(ctx, dir, right, three)
 	if err != nil {
 		return "", err
 	}
 	if !three {
-		return leftEnd.tree + ".." + rightEnd.tree, nil
+		// The analyzed files are the work-tree descendants of the left tree.
+		// Diffing that tree against the work tree keeps the range's added or
+		// edited lines in post-fix coordinates instead of using line numbers
+		// from the committed right-hand snapshot.
+		return leftEnd.tree, nil
 	}
 	merged, err := gitOutput(ctx, dir, "merge-base", leftEnd.commit, rightEnd.commit)
 	if err != nil {
 		return "", err
 	}
-	baseTree, err := peelRevision(ctx, dir, strings.TrimSpace(string(merged)), "tree")
-	if err != nil {
-		return "", err
-	}
-	return baseTree + ".." + rightEnd.tree, nil
+	return peelRevision(ctx, dir, strings.TrimSpace(string(merged)), "tree")
 }
 
 type endpointRevision struct {
 	commit, tree string
 }
 
-func resolveEndpoint(ctx context.Context, dir, rev string) (endpointRevision, error) {
+func resolveEndpoint(ctx context.Context, dir, rev string, needCommit bool) (endpointRevision, error) {
 	object, err := resolveObject(ctx, dir, revisionEndpoint(rev))
 	if err != nil {
 		return endpointRevision{}, err
+	}
+	if !needCommit {
+		tree, treeErr := peelRevision(ctx, dir, object, "tree")
+		if treeErr != nil {
+			return endpointRevision{}, treeErr
+		}
+		return endpointRevision{tree: tree}, nil
 	}
 	commit, err := peelRevision(ctx, dir, object, "commit")
 	if err != nil {
@@ -146,7 +158,7 @@ func workTree(ctx context.Context, dir string) (string, error) {
 	return filepath.FromSlash(strings.TrimSuffix(string(data), "\n")), nil
 }
 
-func changedSince(ctx context.Context, fs []Finding, dir, rev string, analyzersFiltered bool) ([]Finding, error) {
+func changedSince(ctx context.Context, fs []Finding, dir, rev string) ([]Finding, error) {
 	if strings.HasPrefix(rev, "-") {
 		return nil, errOptionRevision
 	}
@@ -164,10 +176,10 @@ func changedSince(ctx context.Context, fs []Finding, dir, rev string, analyzersF
 	if err != nil {
 		return nil, fmt.Errorf("diff: resolve work directory: %w", err)
 	}
-	return filterChanges(fs, paths, root, physical, analyzersFiltered)
+	return filterChanges(fs, paths, root, physical)
 }
 
-func filterChanges(fs []Finding, paths changes, root, dir string, analyzersFiltered bool) ([]Finding, error) {
+func filterChanges(fs []Finding, paths changes, root, dir string) ([]Finding, error) {
 	kept := fs[:0]
 	for _, f := range fs {
 		if f.Rule == TypecheckRule {
@@ -180,8 +192,7 @@ func filterChanges(fs []Finding, paths changes, root, dir string, analyzersFilte
 		}
 		path, err := workTreePath(root, dir, pos.Path)
 		if err != nil {
-			if analyzersFiltered && f.Rule != TypecheckRule {
-				kept = append(kept, f)
+			if errors.Is(err, errOutsideWorkTree) {
 				continue
 			}
 			return nil, err
@@ -200,7 +211,7 @@ func workTreePath(root, dir, path string) (string, error) {
 	}
 	rel, err := filepath.Rel(root, name)
 	if err != nil || !filepath.IsLocal(rel) {
-		return "", fmt.Errorf("diff: %q is outside the work tree %q", path, root)
+		return "", fmt.Errorf("diff: %q is %w %q", path, errOutsideWorkTree, root)
 	}
 	return filepath.ToSlash(rel), nil
 }

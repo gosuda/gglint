@@ -68,13 +68,13 @@ func TestDiffIgnoresLineLengthAndHunkContents(t *testing.T) {
 	}
 }
 
-func TestDiffReportsOutsidePaths(t *testing.T) {
+func TestDiffSkipsOutsideAnalyzerPaths(t *testing.T) {
 	t.Chdir(t.TempDir())
 	repo := committedRepo(t, map[string]string{"p.go": fiveLines})
 	in := []finding.Finding{{Rule: "r", Pos: at(filepath.Join(repo, "..", "p.go"), 1, 1)}}
-	opts := finding.Options{WorkDir: repo, NewFromRev: "HEAD"}
-	if _, err := finding.Prepare(t.Context(), in, opts); err == nil || !strings.Contains(err.Error(), "outside") {
-		t.Fatalf("got %v, want outside work tree", err)
+	opts := finding.Options{WorkDir: repo, NewFromRev: "HEAD", AnalyzersFiltered: true}
+	if got := process(t, in, opts); len(got) != 0 {
+		t.Fatalf("kept outside analyzer finding: %v", got)
 	}
 	in[0].Rule = finding.TypecheckRule
 	if got := process(t, in, opts); len(got) != 1 {
@@ -170,5 +170,36 @@ func TestDiffUsesPhysicalPositionForRemappedFinding(t *testing.T) {
 	}}
 	if got := process(t, in, finding.Options{WorkDir: repo, NewFromRev: "HEAD", AnalyzersFiltered: true}); len(got) != 1 {
 		t.Fatalf("lost remapped finding on a changed physical line: %v", got)
+	}
+}
+
+func TestRangeUsesPostEditLineCoordinates(t *testing.T) {
+	t.Chdir(t.TempDir())
+	repo := committedRepo(t, map[string]string{"p.go": fiveLines})
+	path := filepath.Join(repo, "p.go")
+	changed := strings.Replace(fiveLines, "var two = 2", "var two = 22", 1)
+	writeFile(t, path, changed)
+	git(t, repo, "commit", "-qam", "change")
+	rev, err := finding.ResolveRevision(t.Context(), repo, "HEAD~1..HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, path, "\n"+changed)
+	in := []finding.Finding{{Rule: "r", Pos: at(path, 5, 1)}}
+	if got := process(t, in, finding.Options{WorkDir: repo, NewFromRev: rev}); len(got) != 1 {
+		t.Fatalf("lost shifted range diagnostic: %v", got)
+	}
+}
+
+func TestResolveRevisionAcceptsTreesAndSelectorsWithDots(t *testing.T) {
+	t.Chdir(t.TempDir())
+	repo := committedRepo(t, map[string]string{"p.go": fiveLines})
+	writeFile(t, filepath.Join(repo, "p.go"), strings.Replace(fiveLines, "var two = 2", "var two = 22", 1))
+	git(t, repo, "commit", "-qam", "change")
+	if _, err := finding.ResolveRevision(t.Context(), repo, "HEAD~1^{tree}..HEAD^{tree}"); err != nil {
+		t.Fatalf("tree endpoints: %v", err)
+	}
+	if _, err := finding.ResolveRevision(t.Context(), repo, "HEAD^{/..}"); err != nil {
+		t.Fatalf("selector with dots: %v", err)
 	}
 }

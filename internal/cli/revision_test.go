@@ -46,3 +46,27 @@ func TestNewFromRevUsesPhysicalLinesForRemappedDiagnostics(t *testing.T) {
 		t.Fatalf("findings %+v, want only the remapped printf diagnostic at virtual.go:100 without internal related positions", doc.Findings)
 	}
 }
+
+func TestFixRangeFiltersAgainstEditedLines(t *testing.T) {
+	t.Parallel()
+	dir := gitWorkspace(t, nil)
+	file := filepath.Join(dir, "a", "a.go")
+	original := readFile(t, file)
+	base := strings.Replace(original, "\nfunc Bad() {\n\tlogf(\"%d\\n\", \"x\")\n}\n", "", 1)
+	if base == original {
+		t.Fatal("fixture printf call not found")
+	}
+	writeFile(t, file, base)
+	git(t, dir, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qam", "remove printf")
+	head := base + "\n\nfunc Bad() {\n\tlogf(\"%d\\n\", \"x\")\n}\n"
+	writeFile(t, file, head)
+	git(t, dir, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qam", "add printf")
+	doc, _ := lintJSON(t, dir, "-fix", "-new-from-rev", "HEAD~1..HEAD", "./a")
+	if readFile(t, file) == head {
+		t.Fatal("the fixture did not exercise a post-fix line shift")
+	}
+	line, _ := position(t, dir, "a/a.go", printfVerb("x"))
+	if _, ok := findAt(doc, "printf", "a/a.go", line); !ok {
+		t.Fatalf("missing post-fix range diagnostic on line %d: %+v", line, doc)
+	}
+}
