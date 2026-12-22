@@ -134,13 +134,9 @@ func (s *session) lint(ctx context.Context, stderr io.Writer) ([]finding.Finding
 // tree. A refused file is restored to its pre-fix bytes, so a refusal never
 // leaves a partial write behind.
 func (s *session) fix(ctx context.Context, inv driver.Invocation, stderr io.Writer) error {
-	files, err := driver.PackageGoFiles(ctx, inv)
+	pre, err := driver.SnapshotPackages(ctx, inv)
 	if err != nil {
-		return fmt.Errorf("fix refused: cannot select packages: %w", err)
-	}
-	pre, err := driver.SnapshotGoFiles(s.wd, files...)
-	if err != nil {
-		return fmt.Errorf("fix refused: cannot snapshot: %w", err)
+		return fmt.Errorf("fix refused: %w", err)
 	}
 	defer func() { _ = pre.Close() }()
 	result, fixErr := driver.Fix(ctx, inv)

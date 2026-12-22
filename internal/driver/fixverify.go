@@ -13,6 +13,7 @@ import (
 	"go/token"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -30,17 +31,45 @@ type SnapshotFile struct {
 	name      string
 	mode      fs.FileMode
 	directory *snapshotDirectory
+	eligible  bool
 }
 
 type snapshotDirectory struct {
-	root  *os.Root
-	path  string
-	names map[string]bool
+	root     *os.Root
+	path     string
+	names    map[string]bool
+	retained bool
 }
 
-// PackageGoFiles resolves only the requested packages, including their test
-// sources so a tests-off run can verify that those files remain unchanged.
+// PackageGoFiles lists all sources to monitor, including build-excluded files.
+// Use SnapshotPackages to retain edit eligibility for a fix run.
 func PackageGoFiles(ctx context.Context, inv Invocation) ([]string, error) {
+	files, err := selectFiles(ctx, inv)
+	if err != nil {
+		return nil, err
+	}
+	return slices.Sorted(maps.Keys(files)), nil
+}
+
+// SnapshotPackages keeps build-excluded sources in the snapshot for
+// verification without admitting writes to them.
+func SnapshotPackages(ctx context.Context, inv Invocation) (GoSnapshot, error) {
+	files, err := selectFiles(ctx, inv)
+	if err != nil {
+		return nil, fmt.Errorf("cannot select packages: %w", err)
+	}
+	pre, err := files.snapshot(inv.WorkDir)
+	if err != nil {
+		return nil, fmt.Errorf("cannot snapshot: %w", err)
+	}
+	return pre, nil
+}
+
+// Every key is monitored. A file is eligible if any selected package
+// lists it as active, regardless of the order of go list records.
+type sourceSelection map[string]bool
+
+func selectFiles(ctx context.Context, inv Invocation) (sourceSelection, error) {
 	args := []string{"list", "-e", "-json"}
 	if len(inv.BuildTags) > 0 {
 		args = append(args, "-tags="+strings.Join(inv.BuildTags, ","))
@@ -57,7 +86,7 @@ func PackageGoFiles(ctx context.Context, inv Invocation) ([]string, error) {
 		return nil, fmt.Errorf("list fix packages: %w: %s", err, strings.TrimSpace(stderr.String()))
 	}
 	dec := jsontext.NewDecoder(&stdout)
-	var files []string
+	files := sourceSelection{}
 	var scope scopeCache
 	for {
 		var pkg packageRecord
@@ -66,21 +95,18 @@ func PackageGoFiles(ctx context.Context, inv Invocation) ([]string, error) {
 		} else if err != nil {
 			return nil, fmt.Errorf("decode fix packages: %w", err)
 		}
-		files = scope.selectPackage(inv, files, pkg)
+		scope.selectPackage(inv, files, pkg)
 	}
-	slices.Sort(files)
-	return slices.Compact(files), nil
+	return files, nil
 }
 
-// appendPackageFiles joins the selected file groups of one package into
-// the snapshot list.
-func appendPackageFiles(files []string, dir string, groups ...[]string) []string {
+func (files sourceSelection) add(dir string, active bool, groups ...[]string) {
 	for _, group := range groups {
 		for _, name := range group {
-			files = append(files, filepath.Join(dir, name))
+			path := filepath.Join(dir, name)
+			files[path] = active || files[path]
 		}
 	}
-	return files
 }
 
 // scopeCache remembers the active main modules across the packages of one
@@ -90,19 +116,15 @@ type scopeCache struct {
 	checked bool
 }
 
-// selectPackage appends the snapshot files of one listed package, or
-// nothing when the package sits outside the writable scope.
-func (s *scopeCache) selectPackage(inv Invocation, files []string, pkg packageRecord) []string {
+func (s *scopeCache) selectPackage(inv Invocation, files sourceSelection, pkg packageRecord) {
 	if pkg.Dir == "" || pkg.Standard {
-		return files
+		return
 	}
 	if _, ok := s.moduleDir(inv.WorkDir, pkg.Module, pkg.Dir); !ok {
-		return files
+		return
 	}
-	// IgnoredGoFiles are existing sources the build excludes for this
-	// configuration. They are snapshotted so verification still refuses
-	// any change to them, even though no staged fix can target them.
-	return appendPackageFiles(files, pkg.Dir, pkg.GoFiles, pkg.CgoFiles, pkg.TestGoFiles, pkg.XTestGoFiles, pkg.IgnoredGoFiles)
+	files.add(pkg.Dir, true, pkg.GoFiles, pkg.CgoFiles, pkg.TestGoFiles, pkg.XTestGoFiles)
+	files.add(pkg.Dir, false, pkg.IgnoredGoFiles)
 }
 
 // packageRecord is one go list -json package description.
@@ -156,9 +178,18 @@ func (s *scopeCache) moduleDir(workDir string, module *packageModule, pkgDir str
 	return root, true
 }
 
-// SnapshotGoFiles opens only the selected source files. Each package directory
-// stays open, so later reads and restores cannot follow a substituted parent.
+// SnapshotGoFiles snapshots an explicit list of active sources.
 func SnapshotGoFiles(workDir string, filenames ...string) (GoSnapshot, error) {
+	files := make(sourceSelection, len(filenames))
+	for _, filename := range filenames {
+		files[filename] = true
+	}
+	return files.snapshot(workDir)
+}
+
+// Each retained directory stays open so reads and restores cannot follow
+// a substituted parent.
+func (files sourceSelection) snapshot(workDir string) (GoSnapshot, error) {
 	if info, err := os.Stat(workDir); err != nil {
 		return nil, err
 	} else if !info.IsDir() {
@@ -174,16 +205,34 @@ func SnapshotGoFiles(workDir string, filenames ...string) (GoSnapshot, error) {
 			}
 		}
 	}()
-	for _, filename := range filenames {
+	for _, filename := range slices.Sorted(maps.Keys(files)) {
 		if !strings.HasSuffix(filename, ".go") {
 			continue
 		}
-		if err := snapshotOne(out, directories, workDir, filename); err != nil {
+		if err := snapshotOne(out, directories, workDir, filename, files[filename]); err != nil {
 			return nil, err
 		}
 	}
+	if err := closeSkipped(directories); err != nil {
+		return nil, err
+	}
 	complete = true
 	return out, nil
+}
+
+// Close can reach only directories referenced by a SnapshotFile. Remove
+// each skipped directory before closing so error cleanup cannot close it twice.
+func closeSkipped(directories map[string]*snapshotDirectory) error {
+	for path, directory := range directories {
+		if directory.retained {
+			continue
+		}
+		delete(directories, path)
+		if err := directory.root.Close(); err != nil {
+			return fmt.Errorf("close source directory %s: %w", path, err)
+		}
+	}
+	return nil
 }
 
 func (s GoSnapshot) Close() error {
@@ -271,9 +320,13 @@ const (
 // VerifyFixed accounts for every selected source change against actual archive
 // members. Directory handles, file names and initial bytes come from the snapshot.
 func VerifyFixed(workDir string, pre GoSnapshot, applied map[string]bool, tests bool) []FixViolation {
+	return verifyFixed(workDir, pre, &stageBatch{applied: applied}, tests)
+}
+
+func verifyFixed(workDir string, pre GoSnapshot, batch *stageBatch, tests bool) []FixViolation {
 	var out []FixViolation
 	for path, before := range pre {
-		if reason := verifyCurrent(path, before, applied, tests); reason != "" {
+		if reason := verifyCurrent(path, before, batch, tests); reason != "" {
 			out = append(out, FixViolation{Path: path, Pre: before.Bytes, file: before, Reason: reason})
 		}
 	}
@@ -286,7 +339,7 @@ func VerifyFixed(workDir string, pre GoSnapshot, applied map[string]bool, tests 
 
 // verifyCurrent reports how one snapshotted file changed, or empty when it
 // did not. Early returns keep each decision flat.
-func verifyCurrent(path string, before SnapshotFile, applied map[string]bool, tests bool) string {
+func verifyCurrent(path string, before SnapshotFile, batch *stageBatch, tests bool) string {
 	info, err := before.directory.root.Lstat(before.name)
 	if errors.Is(err, os.ErrNotExist) {
 		return ViolateDeleted
@@ -301,10 +354,18 @@ func verifyCurrent(path string, before SnapshotFile, applied map[string]bool, te
 	if err != nil {
 		return "cannot read after fix: " + err.Error()
 	}
+	// Staged bytes already passed policy checks. Even a return to the
+	// original contents is a mismatch after a successful publication.
+	if expected, ok := batch.contents[path]; ok {
+		if !bytes.Equal(expected, after) {
+			return ViolateStale
+		}
+		return ""
+	}
 	if bytes.Equal(before.Bytes, after) {
 		return ""
 	}
-	reason, _ := refuseChange(path, before.Bytes, after, applied, tests)
+	reason, _ := refuseChange(path, before.Bytes, after, batch.applied, tests)
 	return reason
 }
 
@@ -437,7 +498,7 @@ func restoreViolations(workDir string, violations []FixViolation) error {
 // snapshotOne records one selected source file. Non-regular files stay out:
 // the verifier cannot own their bytes, and a staged fix that targets a
 // skipped path is refused as outside the analysis scope.
-func snapshotOne(out GoSnapshot, directories map[string]*snapshotDirectory, workDir, filename string) error {
+func snapshotOne(out GoSnapshot, directories map[string]*snapshotDirectory, workDir, filename string, eligible bool) error {
 	path := filepath.Clean(absolute(filename, workDir))
 	rel, err := filepath.Rel(workDir, path)
 	if err != nil {
@@ -459,7 +520,8 @@ func snapshotOne(out GoSnapshot, directories map[string]*snapshotDirectory, work
 	if err != nil {
 		return err
 	}
-	out[filepath.ToSlash(rel)] = SnapshotFile{Bytes: data, name: name, mode: info.Mode(), directory: directory}
+	directory.retained = true
+	out[filepath.ToSlash(rel)] = SnapshotFile{Bytes: data, name: name, mode: info.Mode(), directory: directory, eligible: eligible}
 	return nil
 }
 
@@ -497,7 +559,7 @@ func (b *stageBatch) add(workDir string, pre GoSnapshot, tests bool, filename st
 	}
 	path := filepath.ToSlash(rel)
 	before, exists := pre[path]
-	if !exists {
+	if !exists || !before.eligible {
 		return []FixViolation{{Path: path, Reason: ViolateScope}}, nil
 	}
 	if bytes.Equal(before.Bytes, data) {
@@ -534,9 +596,20 @@ func publishBatch(workDir string, pre GoSnapshot, batch *stageBatch, tests bool)
 		}
 		published = append(published, FixViolation{Path: path, Pre: before.Bytes, file: before})
 	}
-	violations := VerifyFixed(workDir, pre, batch.applied, tests)
-	if len(violations) > 0 {
-		return violations, errors.Join(restoreViolations(workDir, published), restoreViolations(workDir, violations))
+	return verifyPublished(workDir, pre, batch, published, tests)
+}
+
+func verifyPublished(workDir string, pre GoSnapshot, batch *stageBatch, published []FixViolation, tests bool) ([]FixViolation, error) {
+	violations := verifyFixed(workDir, pre, batch, tests)
+	if len(violations) == 0 {
+		return nil, nil
 	}
-	return nil, nil
+	// A published path already has a rollback entry, even if it failed
+	// verification. Restore each source only once.
+	for _, v := range violations {
+		if !batch.applied[v.Path] {
+			published = append(published, v)
+		}
+	}
+	return violations, restoreViolations(workDir, published)
 }
