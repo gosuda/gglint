@@ -434,6 +434,12 @@ func (p *patchParser) line(raw []byte) error {
 }
 
 func (p *patchParser) headerLine(raw []byte) error {
+	if bytes.HasPrefix(raw, []byte("rename from ")) {
+		return p.setPath(raw[len("rename from "):], "", &p.current.source)
+	}
+	if bytes.HasPrefix(raw, []byte("rename to ")) {
+		return p.setPath(raw[len("rename to "):], "", &p.current.dest)
+	}
 	if bytes.HasPrefix(raw, []byte("--- ")) {
 		return p.setPath(raw[4:], "a/", &p.current.source)
 	}

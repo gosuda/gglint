@@ -214,6 +214,26 @@ func TestTwoDotRangeExcludesChangesAfterRightEndpoint(t *testing.T) {
 	}
 }
 
+func TestTwoDotRangeFollowsPureRenameAfterRightEndpoint(t *testing.T) {
+	t.Chdir(t.TempDir())
+	repo := committedRepo(t, map[string]string{"p.go": fiveLines})
+	path := filepath.Join(repo, "p.go")
+	writeFile(t, path, strings.Replace(fiveLines, "var two = 2", "var two = 22", 1))
+	git(t, repo, "commit", "-qam", "range change")
+	git(t, repo, "mv", "p.go", "q.go")
+	git(t, repo, "commit", "-qm", "rename after right endpoint")
+	rev, err := finding.ResolveRevision(t.Context(), repo, "HEAD~2..HEAD~1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	renamed := filepath.Join(repo, "q.go")
+	in := []finding.Finding{{Rule: "r", Pos: at(renamed, 4, 1)}}
+	got := keys(process(t, in, finding.Options{WorkDir: repo, NewFromRev: rev}))
+	if want := []string{"q.go:4:1 r "}; !slices.Equal(got, want) {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+}
+
 func TestTwoDotEmptyRangeIgnoresDirtyCheckout(t *testing.T) {
 	t.Chdir(t.TempDir())
 	repo := committedRepo(t, map[string]string{"p.go": fiveLines})
