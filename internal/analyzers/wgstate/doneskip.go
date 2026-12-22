@@ -37,6 +37,7 @@ type doneCall struct {
 	key  flow.Key
 	text string
 	pos  token.Pos
+	node ast.Node
 }
 
 func checkDoneskip(pass *analysis.Pass, fn, site ast.Node, lit *ast.FuncLit) {
@@ -53,7 +54,7 @@ func checkDoneskip(pass *analysis.Pass, fn, site ast.Node, lit *ast.FuncLit) {
 
 type setupEvidence struct {
 	callerAdd         bool
-	addCall           *ast.CallExpr
+	addCalls          []*ast.CallExpr
 	parameterPossible bool
 }
 
@@ -66,10 +67,10 @@ func doneSetup(pass *analysis.Pass, fn, site ast.Node, lit *ast.FuncLit, d doneC
 		}
 		setupKey = actual
 	}
-	addCall, callerAdd := spawnSetupReaches(pass, fn, site, setupKey)
+	addCalls, callerAdd := spawnSetupReaches(pass, fn, site, setupKey)
 	return setupEvidence{
 		callerAdd:         callerAdd,
-		addCall:           addCall,
+		addCalls:          addCalls,
 		parameterPossible: enclosingParameter(pass.TypesInfo, fn, setupKey.Root),
 	}
 }
@@ -79,17 +80,11 @@ func spawnedArgumentKey(info *types.Info, site ast.Node, lit *ast.FuncLit, key f
 	if !ok || ast.Unparen(goStmt.Call.Fun) != lit {
 		return flow.Key{}, false
 	}
-	index := -1
-	position := 0
-	for _, field := range lit.Type.Params.List {
-		for _, name := range field.Names {
-			if info.Defs[name] == key.Root {
-				index = position
-			}
-			position++
-		}
+	index, parameterType := spawnedParameter(info, lit, key.Root)
+	if index < 0 || index >= len(goStmt.Call.Args) || parameterType == nil {
+		return flow.Key{}, false
 	}
-	if index < 0 || index >= len(goStmt.Call.Args) {
+	if _, pointer := parameterType.Underlying().(*types.Pointer); !pointer {
 		return flow.Key{}, false
 	}
 	argKey, ok := flow.KeyOf(info, goStmt.Call.Args[index])
@@ -97,6 +92,22 @@ func spawnedArgumentKey(info *types.Info, site ast.Node, lit *ast.FuncLit, key f
 		return flow.Key{}, false
 	}
 	return flow.Key{Root: argKey.Root, Path: argKey.Path + key.Path}, true
+}
+
+func spawnedParameter(info *types.Info, lit *ast.FuncLit, root types.Object) (int, types.Type) {
+	index := -1
+	position := 0
+	var parameterType types.Type
+	for _, field := range lit.Type.Params.List {
+		for _, name := range field.Names {
+			if obj := info.Defs[name]; obj == root {
+				index = position
+				parameterType = obj.Type()
+			}
+			position++
+		}
+	}
+	return index, parameterType
 }
 
 func enclosingParameter(info *types.Info, fn ast.Node, root types.Object) bool {
@@ -157,14 +168,14 @@ func callbackSetupReaches(info *types.Info, g *flow.Graph, lit *ast.FuncLit, key
 	return reaches
 }
 
-func spawnSetupReaches(pass *analysis.Pass, fn, site ast.Node, key flow.Key) (*ast.CallExpr, bool) {
+func spawnSetupReaches(pass *analysis.Pass, fn, site ast.Node, key flow.Key) ([]*ast.CallExpr, bool) {
 	graph := flow.NewGraph(pass, fn)
 	if graph == nil {
 		return nil, false
 	}
 	search := setupSearch{info: pass.TypesInfo, graph: graph, site: site, key: key, root: fn}
 	ast.Inspect(fn, search.visit)
-	return search.call, search.found
+	return search.calls, len(search.calls) != 0
 }
 
 type setupSearch struct {
@@ -173,22 +184,17 @@ type setupSearch struct {
 	site  ast.Node
 	key   flow.Key
 	root  ast.Node
-	call  *ast.CallExpr
-	found bool
+	calls []*ast.CallExpr
 }
 
 func (s *setupSearch) visit(n ast.Node) bool {
-	if s.found {
-		return false
-	}
 	if n != s.root {
 		if _, nested := n.(*ast.FuncLit); nested {
 			return false
 		}
 	}
 	if call, ok := n.(*ast.CallExpr); ok && s.reachesSpawn(call) {
-		s.call = call
-		s.found = true
+		s.calls = append(s.calls, call)
 	}
 	return true
 }
@@ -242,9 +248,10 @@ func collectDones(info *types.Info, lit *ast.FuncLit) []doneCall {
 		if k, text, ok := wgKey(info, call, "Done"); ok {
 			if i, seen := indices[k]; seen {
 				dones[i].pos = n.Pos()
+				dones[i].node = n
 			} else {
 				indices[k] = len(dones)
-				dones = append(dones, doneCall{k, text, n.Pos()})
+				dones = append(dones, doneCall{key: k, text: text, pos: n.Pos(), node: n})
 			}
 		}
 		return true
@@ -296,14 +303,26 @@ func (r releaseContext) reportable(ret *ast.ReturnStmt, covered bool) bool {
 	if covered || r.done.pos < ret.End() || laterCallbackLocal(r.info, r.lit, r.done.key, ret) {
 		return false
 	}
-	if r.setup.callerAdd && zeroSetupOnReturn(r.info, r.fn, r.lit, r.setup.addCall, ret) {
+	if r.setup.callerAdd && zeroSetupOnReturn(r.info, r.fn, r.lit, r.setup.addCalls, ret) {
 		return false
 	}
-	parameterSetup := r.setup.parameterPossible && !callbackAddsKey(r.info, r.lit, r.done.key)
+	parameterSetup := r.setup.parameterPossible && !callbackOwnsDone(r.info, r.lit, r.done)
 	return r.setup.callerAdd || parameterSetup || callbackSetupReaches(r.info, r.graph, r.lit, r.done.key, ret)
 }
 
-func zeroSetupOnReturn(info *types.Info, fn ast.Node, lit *ast.FuncLit, add *ast.CallExpr, ret *ast.ReturnStmt) bool {
+func zeroSetupOnReturn(info *types.Info, fn ast.Node, lit *ast.FuncLit, adds []*ast.CallExpr, ret *ast.ReturnStmt) bool {
+	if len(adds) == 0 {
+		return false
+	}
+	for _, add := range adds {
+		if !zeroAddOnReturn(info, fn, lit, add, ret) {
+			return false
+		}
+	}
+	return true
+}
+
+func zeroAddOnReturn(info *types.Info, fn ast.Node, lit *ast.FuncLit, add *ast.CallExpr, ret *ast.ReturnStmt) bool {
 	deltaObj, ok := addDeltaObject(info, add)
 	if !ok || !flow.IsLocal(info, fn, deltaObj) {
 		return false
@@ -427,8 +446,14 @@ func mutatesObject(info *types.Info, n ast.Node, obj types.Object) bool {
 		return assignMutatesObject(info, n, obj)
 	case *ast.IncDecStmt:
 		return exprObject(info, n.X) == obj
+	case *ast.RangeStmt:
+		return rangeWritesObject(info, n, obj)
 	}
 	return false
+}
+
+func rangeWritesObject(info *types.Info, r *ast.RangeStmt, obj types.Object) bool {
+	return exprObject(info, r.Key) == obj || exprObject(info, r.Value) == obj
 }
 
 func assignMutatesObject(info *types.Info, assign *ast.AssignStmt, obj types.Object) bool {
@@ -508,6 +533,9 @@ type deltaZeroScan struct {
 func (s deltaZeroScan) invalidWrite(n ast.Node) bool {
 	if inc, ok := n.(*ast.IncDecStmt); ok {
 		return exprObject(s.info, inc.X) == s.deltaObj
+	}
+	if r, ok := n.(*ast.RangeStmt); ok && rangeWritesObject(s.info, r, s.deltaObj) {
+		return true
 	}
 	rhs, written, invalid := writtenValue(s.info, n, s.deltaObj)
 	if invalid || !written {
@@ -614,10 +642,11 @@ func constantInt(info *types.Info, expr ast.Expr) (int64, bool) {
 	return n, exact
 }
 
-func callbackAddsKey(info *types.Info, lit *ast.FuncLit, key flow.Key) bool {
-	adds := false
+func callbackOwnsDone(info *types.Info, lit *ast.FuncLit, done doneCall) bool {
+	parents := nodeParents(lit)
+	owns := false
 	ast.Inspect(lit.Body, func(n ast.Node) bool {
-		if adds {
+		if owns {
 			return false
 		}
 		if _, nested := n.(*ast.FuncLit); nested {
@@ -628,13 +657,26 @@ func callbackAddsKey(info *types.Info, lit *ast.FuncLit, key flow.Key) bool {
 			return true
 		}
 		k, _, same := wgKey(info, call, "Add")
-		if same && k == key {
-			adds = true
+		if !same || k != done.key || !possiblyPositiveAddArgument(info, call) {
+			return true
+		}
+		stmt := surroundingStatement(parents, call)
+		if stmt != nil && statementDominates(parents, stmt, done.node) {
+			owns = true
 			return false
 		}
 		return true
 	})
-	return adds
+	return owns
+}
+
+func surroundingStatement(parents map[ast.Node]ast.Node, node ast.Node) ast.Node {
+	for cur := node; cur != nil; cur = parents[cur] {
+		if _, ok := cur.(ast.Stmt); ok {
+			return cur
+		}
+	}
+	return nil
 }
 
 func laterCallbackLocal(info *types.Info, lit *ast.FuncLit, key flow.Key, ret *ast.ReturnStmt) bool {

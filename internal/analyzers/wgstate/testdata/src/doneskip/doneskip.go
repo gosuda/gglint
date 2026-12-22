@@ -473,3 +473,106 @@ countDone:
 	}()
 	wg.Wait()
 }
+
+func doneskipReportedAdditionalPositiveAdd(enabled bool) {
+	var wg sync.WaitGroup
+	n := 0
+	if enabled {
+		n = 1
+	}
+	wg.Add(n)
+	if !enabled {
+		wg.Add(1)
+	}
+	go func() {
+		if !enabled {
+			return // want "skips wg.Done"
+		}
+		wg.Done()
+	}()
+	wg.Wait()
+}
+
+func doneskipReportedPassedGroupLaterAdd(wg *sync.WaitGroup, stop, extra bool) {
+	go func() {
+		if stop {
+			return // want "skips wg.Done"
+		}
+		if extra {
+			wg.Add(1)
+			defer wg.Done()
+		}
+		wg.Done()
+	}()
+	wg.Wait()
+}
+
+func doneskipReportedRangeCountWrite(enabled bool) {
+	var wg sync.WaitGroup
+	n := 0
+	for _, n = range []int{1} {
+	}
+	wg.Add(n)
+	go func() {
+		if !enabled {
+			return // want "skips wg.Done"
+		}
+		wg.Done()
+	}()
+	wg.Wait()
+}
+
+func doneskipReportedLoopGuardCarryover() {
+	var wg sync.WaitGroup
+	n := 0
+	for _, enabled := range []bool{true, false} {
+		if enabled {
+			n = 1
+		}
+		wg.Add(n)
+		go func() {
+			if !enabled {
+				return // want "skips wg.Done"
+			}
+			wg.Done()
+		}()
+	}
+	wg.Wait()
+}
+
+type doneHold struct {
+	wg *sync.WaitGroup
+}
+
+func doneskipSilentCopiedReceiverReplacement(stop bool) {
+	var wg sync.WaitGroup
+	wg.Add(1)
+	holder := doneHold{wg: &wg}
+	go func(local doneHold) {
+		defer local.wg.Done()
+		if stop {
+			return
+		}
+		replacement := new(sync.WaitGroup)
+		replacement.Add(1)
+		defer replacement.Done()
+		local.wg = replacement
+	}(holder)
+	wg.Wait()
+}
+
+func doneskipSilentCopiedReceiverHiddenRelease(stop bool) {
+	var wg sync.WaitGroup
+	holder := doneHold{wg: &wg}
+	holder.wg.Add(1)
+	go func(local doneHold) {
+		defer func() { holder.wg.Done() }()
+		if stop {
+			return
+		}
+		local.wg = new(sync.WaitGroup)
+		local.wg.Add(1)
+		local.wg.Done()
+	}(holder)
+	wg.Wait()
+}
