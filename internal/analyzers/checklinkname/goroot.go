@@ -94,6 +94,20 @@ func recordExportedPullTarget(pass *analysis.Pass, exported map[string]string, s
 	exported[remoteName] = sig
 }
 
+// declaredLinknameSymbol reads the type-checked declaration rather than the
+// mutable object-file symbol map. A push can install its destination over the
+// name of a later declaration, so indexing that map again would compare the
+// later directive against the earlier push instead of its own declaration.
+func declaredLinknameSymbol(pass *analysis.Pass, sym linknameSymbols, fallback map[string]string) (string, bool) {
+	obj, ok := pass.Pkg.Scope().Lookup(sym.local).(*types.Func)
+	if !ok || obj.Exported() {
+		sig, ok := fallback[sym.local]
+		return sig, ok
+	}
+	sig, _ := simplifyType(obj.Type(), 4)
+	return sig, true
+}
+
 func functionsWithBody(files []*ast.File) map[string]bool {
 	names := make(map[string]bool)
 	for _, f := range files {

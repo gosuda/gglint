@@ -530,7 +530,7 @@ func run(pass *analysis.Pass) (any, error) {
 	ur := make(UnresolvedLinknames)
 	for _, f := range linknameFiles(pass, rs) {
 		for _, sym := range findLinknames(pass, f) {
-			localSig, ok := localSymbols[sym.local]
+			localSig, ok := declaredLinknameSymbol(pass, sym, localSymbols)
 			if !ok {
 				// The localSymbols only include unexported functions. If we don't
 				// match either of those, then this is a case which can be ignored.
