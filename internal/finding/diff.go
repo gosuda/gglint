@@ -37,7 +37,11 @@ func resolvePinned(ctx context.Context, dir, rev string) (string, error) {
 	// Dots can be part of a revision selector. Prefer a complete object name
 	// over range splitting, as Git does.
 	if object, err := resolveObject(ctx, dir, rev); err == nil {
-		return peelRevision(ctx, dir, object, "tree")
+		tree, err := peelRevision(ctx, dir, object, "tree")
+		if err != nil {
+			return "", err
+		}
+		return pinnedTree(tree), nil
 	}
 	left, right, three, ranged := splitRange(rev)
 	if !ranged {
@@ -53,17 +57,43 @@ func resolvePinned(ctx context.Context, dir, rev string) (string, error) {
 		return "", err
 	}
 	if !three {
-		// The analyzed files are the work-tree descendants of the left tree.
-		// Diffing that tree against the work tree keeps the range's added or
-		// edited lines in post-fix coordinates instead of using line numbers
-		// from the committed right-hand snapshot.
-		return leftEnd.tree, nil
+		return pinnedRange(leftEnd.tree, rightEnd.tree), nil
 	}
 	merged, err := gitOutput(ctx, dir, "merge-base", leftEnd.commit, rightEnd.commit)
 	if err != nil {
 		return "", err
 	}
-	return peelRevision(ctx, dir, strings.TrimSpace(string(merged)), "tree")
+	tree, err := peelRevision(ctx, dir, strings.TrimSpace(string(merged)), "tree")
+	if err != nil {
+		return "", err
+	}
+	return pinnedTree(tree), nil
+}
+
+const (
+	pinnedTreePrefix  = "gglint-pinned-tree:"
+	pinnedRangePrefix = "gglint-pinned-range:"
+)
+
+func pinnedTree(tree string) string {
+	return pinnedTreePrefix + tree
+}
+
+func pinnedRange(left, right string) string {
+	return pinnedRangePrefix + left + ":" + right
+}
+
+func parsePinned(rev string) (tree, left, right string, ranged bool) {
+	if value, ok := strings.CutPrefix(rev, pinnedTreePrefix); ok {
+		return value, "", "", false
+	}
+	if value, ok := strings.CutPrefix(rev, pinnedRangePrefix); ok {
+		left, right, ok = strings.Cut(value, ":")
+		if ok {
+			return "", left, right, true
+		}
+	}
+	return rev, "", "", false
 }
 
 type endpointRevision struct {
@@ -229,15 +259,23 @@ func (paths changes) contains(path string, line int) bool {
 // Zero context makes each destination range exactly the added lines.
 // A nil slice marks an untracked file, where all lines are new.
 func changedPaths(ctx context.Context, root, rev string) (changes, error) {
-	patch, err := gitOutput(ctx, root, "diff", "--no-ext-diff", "--no-textconv", "--no-color", "--no-relative",
-		"--src-prefix=a/", "--dst-prefix=b/", "--unified=0", "--inter-hunk-context=0", "--find-renames", rev, "--")
+	tree, left, right, ranged := parsePinned(rev)
+	if ranged {
+		exact, err := diffPatch(ctx, root, left, right)
+		if err != nil {
+			return nil, err
+		}
+		worktree, err := diffPatch(ctx, root, right)
+		if err != nil {
+			return nil, err
+		}
+		return exact.mapToWorktree(worktree), nil
+	}
+	patch, err := diffPatch(ctx, root, tree)
 	if err != nil {
 		return nil, err
 	}
-	paths, err := parsePatch(patch)
-	if err != nil {
-		return nil, err
-	}
+	paths := patch.changed()
 	untracked, err := gitOutput(ctx, root, "ls-files", "--others", "--exclude-standard", "-z")
 	if err != nil {
 		return nil, err
@@ -250,41 +288,197 @@ func changedPaths(ctx context.Context, root, rev string) (changes, error) {
 	return paths, nil
 }
 
-func parsePatch(patch []byte) (changes, error) {
+func diffPatch(ctx context.Context, root string, revisions ...string) (patchFiles, error) {
+	args := []string{
+		"diff", "--no-ext-diff", "--no-textconv", "--no-color", "--no-relative",
+		"--src-prefix=a/", "--dst-prefix=b/", "--unified=0", "--inter-hunk-context=0", "--find-renames",
+	}
+	args = append(args, revisions...)
+	args = append(args, "--")
+	patch, err := gitOutput(ctx, root, args...)
+	if err != nil {
+		return nil, err
+	}
+	return parsePatch(patch)
+}
+
+type diffHunk struct {
+	sourceStart, sourceCount int
+	destStart, destCount     int
+}
+
+type filePatch struct {
+	source, dest string
+	hunks        []diffHunk
+}
+
+type patchFiles map[string]filePatch
+
+func (files patchFiles) changed() changes {
 	paths := make(changes)
-	var name string
-	var inHeader bool
-	for raw := range bytes.Lines(patch) {
-		switch {
-		case bytes.HasPrefix(raw, []byte("diff --git ")):
-			name, inHeader = "", true
-		case inHeader && bytes.HasPrefix(raw, []byte("+++ ")):
-			dst, err := destination(string(bytes.TrimSuffix(raw[4:], []byte("\n"))))
-			if err != nil {
-				return nil, err
-			}
-			name, inHeader = dst, false
-		case name != "" && bytes.HasPrefix(raw, []byte("@@ ")):
-			if err := paths.addHunk(name, string(raw)); err != nil {
-				return nil, err
+	for name, file := range files {
+		for _, h := range file.hunks {
+			if h.destCount > 0 {
+				paths[name] = append(paths[name], hunk{h.destStart, h.destCount})
 			}
 		}
 	}
-	return paths, nil
+	return paths
 }
 
-func (paths changes) addHunk(name, header string) error {
-	h, err := destinationHunk(header)
-	if err != nil {
+func (files patchFiles) mapToWorktree(worktree patchFiles) changes {
+	paths := make(changes)
+	for name, file := range files {
+		edit, ok := worktree[name]
+		if !ok {
+			edit = findRenameDestination(worktree, name)
+		}
+		mapped := mapSelectedLines(file.hunks, edit.hunks)
+		if len(mapped) != 0 {
+			paths[edit.dest] = mergeHunks(mapped)
+		}
+	}
+	return paths
+}
+
+func mapSelectedLines(selected, edits []diffHunk) []hunk {
+	var mapped []hunk
+	for _, selectedHunk := range selected {
+		if selectedHunk.destCount == 0 {
+			continue
+		}
+		end := selectedHunk.destStart + selectedHunk.destCount
+		for line := selectedHunk.destStart; line < end; line++ {
+			if mappedLine, ok := mapEditedLine(line, edits); ok {
+				mapped = append(mapped, mappedLine)
+			}
+		}
+	}
+	return mapped
+}
+
+func findRenameDestination(worktree patchFiles, source string) filePatch {
+	for _, file := range worktree {
+		if file.source == source {
+			return file
+		}
+	}
+	return filePatch{dest: source}
+}
+
+func mapEditedLine(line int, edits []diffHunk) (hunk, bool) {
+	shift := 0
+	for _, edit := range edits {
+		sourceEnd := edit.sourceStart + edit.sourceCount
+		switch {
+		case edit.sourceCount == 0:
+			if line > edit.sourceStart {
+				shift += edit.destCount
+			}
+		case line < edit.sourceStart:
+			return hunk{line + shift, 1}, true
+		case line < sourceEnd:
+			if edit.destCount == 0 {
+				return hunk{}, false
+			}
+			return hunk{edit.destStart, edit.destCount}, true
+		default:
+			shift += edit.destCount - edit.sourceCount
+		}
+	}
+	return hunk{line + shift, 1}, true
+}
+
+func mergeHunks(input []hunk) []hunk {
+	slices.SortFunc(input, func(a, b hunk) int { return a.start - b.start })
+	out := input[:0]
+	for _, h := range input {
+		if len(out) == 0 || h.start > out[len(out)-1].start+out[len(out)-1].count {
+			out = append(out, h)
+			continue
+		}
+		end := max(out[len(out)-1].start+out[len(out)-1].count, h.start+h.count)
+		out[len(out)-1].count = end - out[len(out)-1].start
+	}
+	return out
+}
+
+func parsePatch(patch []byte) (patchFiles, error) {
+	parser := patchParser{files: make(patchFiles)}
+	for raw := range bytes.Lines(patch) {
+		if err := parser.line(raw); err != nil {
+			return nil, err
+		}
+	}
+	parser.finish()
+	return parser.files, nil
+}
+
+type patchParser struct {
+	files   patchFiles
+	current *filePatch
+	header  bool
+}
+
+func (p *patchParser) line(raw []byte) error {
+	if bytes.HasPrefix(raw, []byte("diff --git ")) {
+		p.finishFile()
+		p.current = &filePatch{}
+		p.header = true
+		return nil
+	}
+	if p.header {
+		return p.headerLine(raw)
+	}
+	return p.hunkLine(raw)
+}
+
+func (p *patchParser) headerLine(raw []byte) error {
+	if bytes.HasPrefix(raw, []byte("--- ")) {
+		return p.setPath(raw[4:], "a/", &p.current.source)
+	}
+	if !bytes.HasPrefix(raw, []byte("+++ ")) {
+		return nil
+	}
+	if err := p.setPath(raw[4:], "b/", &p.current.dest); err != nil {
 		return err
 	}
-	if h.count > 0 {
-		paths[name] = append(paths[name], h)
-	}
+	p.header = false
 	return nil
 }
 
-func destination(header string) (string, error) {
+func (p *patchParser) hunkLine(raw []byte) error {
+	if p.current == nil || p.current.dest == "" || !bytes.HasPrefix(raw, []byte("@@ ")) {
+		return nil
+	}
+	h, err := parseHunk(string(raw))
+	if err != nil {
+		return err
+	}
+	p.current.hunks = append(p.current.hunks, h)
+	return nil
+}
+
+func (p *patchParser) setPath(raw []byte, prefix string, target *string) error {
+	path, err := patchPath(string(bytes.TrimSuffix(raw, []byte("\n"))), prefix)
+	if err != nil {
+		return err
+	}
+	*target = path
+	return nil
+}
+
+func (p *patchParser) finishFile() {
+	if p.current != nil && p.current.dest != "" {
+		p.files[p.current.dest] = *p.current
+	}
+}
+
+func (p *patchParser) finish() {
+	p.finishFile()
+}
+
+func patchPath(header, prefix string) (string, error) {
 	path := strings.TrimSuffix(header, "\t")
 	if strings.HasPrefix(path, "\"") {
 		decoded, err := strconv.Unquote(path)
@@ -296,27 +490,45 @@ func destination(header string) (string, error) {
 	if path == "/dev/null" {
 		return "", nil
 	}
-	name, ok := strings.CutPrefix(path, "b/")
+	name, ok := strings.CutPrefix(path, prefix)
 	if !ok {
-		return "", fmt.Errorf("invalid git destination %q", path)
+		return "", fmt.Errorf("invalid git path %q", path)
 	}
 	return name, nil
 }
 
-func destinationHunk(header string) (hunk, error) {
-	_, tail, _ := strings.Cut(header, " +")
-	span, _, _ := strings.Cut(tail, " ")
-	line, size, hasSize := strings.Cut(span, ",")
-	start, err := strconv.Atoi(line)
-	if err != nil {
-		return hunk{}, fmt.Errorf("invalid git hunk start: %w", err)
+func parseHunk(header string) (diffHunk, error) {
+	fields := strings.Fields(header)
+	if len(fields) < 4 || fields[0] != "@@" {
+		return diffHunk{}, fmt.Errorf("invalid git hunk %q", header)
 	}
-	count := 1
+	sourceStart, sourceCount, err := hunkRange(fields[1], "-")
+	if err != nil {
+		return diffHunk{}, err
+	}
+	destStart, destCount, err := hunkRange(fields[2], "+")
+	if err != nil {
+		return diffHunk{}, err
+	}
+	return diffHunk{sourceStart, sourceCount, destStart, destCount}, nil
+}
+
+func hunkRange(field, prefix string) (start, count int, err error) {
+	span, ok := strings.CutPrefix(field, prefix)
+	if !ok {
+		return 0, 0, fmt.Errorf("invalid git hunk range %q", field)
+	}
+	line, size, hasSize := strings.Cut(span, ",")
+	start, err = strconv.Atoi(line)
+	if err != nil {
+		return 0, 0, fmt.Errorf("invalid git hunk start: %w", err)
+	}
+	count = 1
 	if hasSize {
 		count, err = strconv.Atoi(size)
 		if err != nil {
-			return hunk{}, fmt.Errorf("invalid git hunk size: %w", err)
+			return 0, 0, fmt.Errorf("invalid git hunk size: %w", err)
 		}
 	}
-	return hunk{start, count}, nil
+	return start, count, nil
 }

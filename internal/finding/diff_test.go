@@ -191,6 +191,44 @@ func TestRangeUsesPostEditLineCoordinates(t *testing.T) {
 	}
 }
 
+func TestTwoDotRangeExcludesChangesAfterRightEndpoint(t *testing.T) {
+	t.Chdir(t.TempDir())
+	repo := committedRepo(t, map[string]string{"p.go": fiveLines})
+	path := filepath.Join(repo, "p.go")
+	rangeChanged := strings.Replace(fiveLines, "var two = 2", "var two = 22", 1)
+	writeFile(t, path, rangeChanged)
+	git(t, repo, "commit", "-qam", "range change")
+	writeFile(t, path, strings.Replace(rangeChanged, "var three = 3", "var three = 33", 1))
+	git(t, repo, "commit", "-qam", "after right endpoint")
+	rev, err := finding.ResolveRevision(t.Context(), repo, "HEAD~2..HEAD~1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	in := []finding.Finding{
+		{Rule: "r", Pos: at(path, 4, 1)},
+		{Rule: "r", Pos: at(path, 5, 1)},
+	}
+	got := keys(process(t, in, finding.Options{WorkDir: repo, NewFromRev: rev}))
+	if want := []string{"p.go:4:1 r "}; !slices.Equal(got, want) {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+}
+
+func TestTwoDotEmptyRangeIgnoresDirtyCheckout(t *testing.T) {
+	t.Chdir(t.TempDir())
+	repo := committedRepo(t, map[string]string{"p.go": fiveLines})
+	path := filepath.Join(repo, "p.go")
+	writeFile(t, path, strings.Replace(fiveLines, "var two = 2", "var two = 22", 1))
+	rev, err := finding.ResolveRevision(t.Context(), repo, "HEAD..HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	in := []finding.Finding{{Rule: "r", Pos: at(path, 3, 1)}}
+	if got := process(t, in, finding.Options{WorkDir: repo, NewFromRev: rev}); len(got) != 0 {
+		t.Fatalf("empty range kept dirty-checkout findings: %v", got)
+	}
+}
+
 func TestResolveRevisionAcceptsTreesAndSelectorsWithDots(t *testing.T) {
 	t.Chdir(t.TempDir())
 	repo := committedRepo(t, map[string]string{"p.go": fiveLines})
