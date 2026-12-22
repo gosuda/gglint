@@ -192,7 +192,7 @@ func TestTemp(t *testing.T) {
 	}
 }
 
-func TestUsetestingUsesAliasedParentBelowDirectSubtest(t *testing.T) {
+func TestUsetestingUsesDirectSubtestBelowAliasedParent(t *testing.T) {
 	t.Parallel()
 	const src = `package p
 
@@ -215,7 +215,22 @@ func TestFiles(parent *testT) {
 			edits = append(edits, fix.TextEdits...)
 		}
 	}
-	if len(edits) != 1 || string(edits[0].NewText) != "parent.TempDir()" {
-		t.Fatalf("edits %v, want one parent.TempDir replacement", edits)
+	if len(edits) != 1 || string(edits[0].NewText) != "child.TempDir()" {
+		t.Fatalf("edits %v, want one child.TempDir replacement", edits)
 	}
+}
+
+func TestUsetestingKeepsFixForDirectSubtest(t *testing.T) {
+	t.Parallel()
+	src := "package p\n\nimport (\n\t\"os\"\n\t\"testing\"\n)\n\nfunc TestOuter(t *testing.T) {\n\tt.Run(\"x\", func(t *testing.T) {\n\t\t_, _ = os.CreateTemp(\"\", \"x\")\n\t})\n}\n"
+	for _, d := range analyzeUsetestingSrc(t, src) {
+		if !strings.Contains(d.Message, "CreateTemp") {
+			continue
+		}
+		if !diagnosticHasFix(d) {
+			t.Fatal("direct subtest finding carries no fix")
+		}
+		return
+	}
+	t.Fatal("want one direct-subtest CreateTemp finding, got none")
 }

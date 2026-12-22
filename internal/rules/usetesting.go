@@ -61,7 +61,7 @@ func createTempFix(pass *analysis.Pass, d analysis.Diagnostic) []analysis.Sugges
 	if dir == nil {
 		return nil
 	}
-	param := outerTestParam(pass.TypesInfo, cur)
+	param := nearestTestParam(pass.TypesInfo, cur)
 	scope := pass.Pkg.Scope().Innermost(dir.Pos())
 	if param == nil || scope == nil {
 		return nil
@@ -89,25 +89,20 @@ func createTempDir(info *types.Info, node ast.Node, edit analysis.TextEdit) *ast
 	return dir
 }
 
-// usetesting reports through the outermost type-recognized test function.
-func outerTestParam(info *types.Info, cur inspector.Cursor) types.Object {
-	var param types.Object
-	recognized := false
+// The fix belongs to the nearest test lifetime enclosing the call. Inner
+// subtests often reuse the parent's parameter name, so keep walking outward
+// only while the inner recognized parameter cannot carry the cleanup.
+func nearestTestParam(info *types.Info, cur inspector.Cursor) types.Object {
 	for fn := range cur.Enclosing((*ast.FuncDecl)(nil), (*ast.FuncLit)(nil)) {
 		field := firstParam(fn.Node())
 		if field == nil || !isTestParamType(info.TypeOf(field.Type)) {
 			continue
 		}
-		recognized = true
-		param = nil
 		if len(field.Names) > 0 && field.Names[0].Name != "_" {
-			param = info.Defs[field.Names[0]]
+			return info.Defs[field.Names[0]]
 		}
 	}
-	if !recognized {
-		return nil
-	}
-	return param
+	return nil
 }
 
 func firstParam(node ast.Node) *ast.Field {
