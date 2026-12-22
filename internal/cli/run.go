@@ -224,13 +224,13 @@ func writeResolvedConfig(cfg config.Config) (string, error) {
 		return "", err
 	}
 	dir := filepath.Join(cacheDir, "gglint")
-	if err := os.MkdirAll(dir, 0o750); err != nil {
-		return "", err
+	if mkdirErr := os.MkdirAll(dir, 0o750); mkdirErr != nil {
+		return "", mkdirErr
 	}
 	data := cfg.Encode()
 	sum := sha256.Sum256(data)
 	path := filepath.Join(dir, "config-"+hex.EncodeToString(sum[:])+".json")
-	cached, err := os.ReadFile(path)
+	cached, err := os.ReadFile(path) //nolint:gosec // path is a sha256-derived cache file inside the user cache directory
 	switch {
 	case err == nil && bytes.Equal(cached, data):
 		return path, nil

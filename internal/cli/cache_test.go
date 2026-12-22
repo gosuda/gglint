@@ -22,25 +22,25 @@ func TestRepairResolvedConfig(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, stale := range [][]byte{[]byte("{"), (config.Config{Mode: config.Basic}).Encode()} {
-		if err := os.WriteFile(path, stale, 0o600); err != nil {
-			t.Fatal(err)
+		if writeErr := os.WriteFile(path, stale, 0o600); writeErr != nil {
+			t.Fatal(writeErr)
 		}
 		var wg sync.WaitGroup
 		for range 6 {
 			wg.Go(func() {
-				if got, err := writeResolvedConfig(cfg); err != nil || got != path {
-					t.Errorf("repair: %q, %v", got, err)
+				if got, writeErr := writeResolvedConfig(cfg); writeErr != nil || got != path {
+					t.Errorf("repair: %q, %v", got, writeErr)
 					return
 				}
-				if data, err := os.ReadFile(path); err != nil || !bytes.Equal(data, cfg.Encode()) {
-					t.Errorf("cache after repair: %s, %v", data, err)
+				if data, readErr := os.ReadFile(path); readErr != nil || !bytes.Equal(data, cfg.Encode()) {
+					t.Errorf("cache after repair: %s, %v", data, readErr)
 				}
 			})
 		}
 		wg.Wait()
 	}
-	if files, err := os.ReadDir(filepath.Dir(path)); err != nil || len(files) != 1 {
-		t.Fatalf("cache files %v, %v", files, err)
+	if files, readErr := os.ReadDir(filepath.Dir(path)); readErr != nil || len(files) != 1 {
+		t.Fatalf("cache files %v, %v", files, readErr)
 	}
 	before, err := os.Stat(path)
 	if err != nil {
