@@ -197,3 +197,28 @@ func pull(n int) int
 		t.Errorf("rs[p][Export] = %q; want absent, the exported declaration pulls q.target", got)
 	}
 }
+
+func TestRecordPushesResolvesAssemblyExportedPullTarget(t *testing.T) {
+	t.Parallel()
+	const src = `package p
+
+//go:linkname pull p.Export
+func pull(n int) int
+
+func Export(n int) int
+`
+	fset := token.NewFileSet()
+	f, err := parser.ParseFile(fset, "p.go", src, parser.ParseComments)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pkg, err := new(types.Config).Check("p", fset, []*ast.File{f}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rs := findAllSymbols(pkg)
+	recordPushes(&analysis.Pass{Pkg: pkg}, []*ast.File{f}, rs)
+	if got, ok := rs["p"]["Export"]; !ok || got == "" {
+		t.Errorf("rs[p][Export] = %q, %t; want the assembly-implemented target signature", got, ok)
+	}
+}

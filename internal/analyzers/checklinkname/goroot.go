@@ -66,34 +66,42 @@ func collectPushes(pass *analysis.Pass, files []*ast.File, original, exported ma
 	bodies := functionsWithBody(files)
 	silent := *pass
 	silent.Report = func(analysis.Diagnostic) {}
-	var pushes []linknamePush
+	var symbols []linknameSymbols
+	redirected := make(map[string]bool)
 	for _, f := range files {
 		for _, sym := range findLinknames(&silent, f) {
-			if !bodies[sym.local] {
-				recordExportedPullTarget(pass, exported, sym, bodies)
-				continue
-			}
-			sig, ok := original[sym.local]
-			if !ok {
-				continue
-			}
-			remotePackage, remoteName := splitImportPath(pass.Pkg, sym.remote)
-			pushes = append(pushes, linknamePush{sym.local, remotePackage, remoteName, sig})
+			symbols = append(symbols, sym)
+			redirected[sym.local] = true
 		}
+	}
+	var pushes []linknamePush
+	for _, sym := range symbols {
+		if !bodies[sym.local] {
+			recordExportedPullTarget(pass, exported, sym, redirected)
+			continue
+		}
+		sig, ok := original[sym.local]
+		if !ok {
+			continue
+		}
+		remotePackage, remoteName := splitImportPath(pass.Pkg, sym.remote)
+		pushes = append(pushes, linknamePush{sym.local, remotePackage, remoteName, sig})
 	}
 	return pushes
 }
 
 // recordExportedPullTarget records a same-package exported function that a
 // body-less linkname pulls. findAllSymbols omits exported functions to keep
-// facts small; this adds only the targets resolution needs.
-func recordExportedPullTarget(pass *analysis.Pass, exported map[string]string, sym linknameSymbols, bodies map[string]bool) {
+// facts small; this adds only the targets resolution needs. A bodiless target
+// can still be defined by assembly, so only another linkname redirect rules
+// out its object-file name here.
+func recordExportedPullTarget(pass *analysis.Pass, exported map[string]string, sym linknameSymbols, redirected map[string]bool) {
 	remotePackage, remoteName := splitImportPath(pass.Pkg, sym.remote)
-	if remotePackage != pass.Pkg.Path() {
+	if remotePackage != pass.Pkg.Path() || redirected[remoteName] {
 		return
 	}
 	obj, ok := pass.Pkg.Scope().Lookup(remoteName).(*types.Func)
-	if !ok || !obj.Exported() || !bodies[remoteName] {
+	if !ok || !obj.Exported() {
 		return
 	}
 	sig, _ := simplifyType(obj.Type(), 4)
