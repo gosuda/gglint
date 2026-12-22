@@ -234,3 +234,68 @@ func TestUsetestingKeepsFixForDirectSubtest(t *testing.T) {
 	}
 	t.Fatal("want one direct-subtest CreateTemp finding, got none")
 }
+
+func TestUsetestingUsesParentWhenPathOutlivesSubtest(t *testing.T) {
+	t.Parallel()
+	const src = `package p
+
+import (
+	"os"
+	"testing"
+)
+
+func TestReport(parent *testing.T) {
+	var name string
+	parent.Run("generate", func(child *testing.T) {
+		f, _ := os.CreateTemp("", "report")
+		name = f.Name()
+		_ = f.Close()
+	})
+	_, _ = os.ReadFile(name)
+}
+`
+	var texts []string
+	for _, d := range analyzeUsetestingSrc(t, src) {
+		for _, fix := range d.SuggestedFixes {
+			for _, edit := range fix.TextEdits {
+				texts = append(texts, string(edit.NewText))
+			}
+		}
+	}
+	if len(texts) != 1 || texts[0] != "parent.TempDir()" {
+		t.Fatalf("edits %v, want one parent.TempDir replacement", texts)
+	}
+}
+
+func TestUsetestingSearchesOutwardWhenSubtestParamIsShadowed(t *testing.T) {
+	t.Parallel()
+	const src = `package p
+
+import (
+	"os"
+	"testing"
+)
+
+type node struct{ Name string }
+
+func TestTree(parent *testing.T) {
+	nodes := []node{{Name: "x"}}
+	parent.Run("child", func(child *testing.T) {
+		for _, child := range nodes {
+			_, _ = os.CreateTemp("", child.Name)
+		}
+	})
+}
+`
+	var texts []string
+	for _, d := range analyzeUsetestingSrc(t, src) {
+		for _, fix := range d.SuggestedFixes {
+			for _, edit := range fix.TextEdits {
+				texts = append(texts, string(edit.NewText))
+			}
+		}
+	}
+	if len(texts) != 1 || texts[0] != "parent.TempDir()" {
+		t.Fatalf("edits %v, want one parent.TempDir replacement", texts)
+	}
+}

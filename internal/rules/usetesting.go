@@ -61,12 +61,8 @@ func createTempFix(pass *analysis.Pass, d analysis.Diagnostic) []analysis.Sugges
 	if dir == nil {
 		return nil
 	}
-	param := nearestTestParam(pass.TypesInfo, cur)
-	scope := pass.Pkg.Scope().Innermost(dir.Pos())
-	if param == nil || scope == nil {
-		return nil
-	}
-	if _, visible := scope.LookupParent(param.Name(), dir.Pos()); visible != param {
+	param := usableTestParam(pass, cur, dir)
+	if param == nil {
 		return nil
 	}
 	fix.TextEdits = []analysis.TextEdit{{Pos: dir.Pos(), End: dir.End(), NewText: []byte(param.Name() + ".TempDir()")}}
@@ -89,20 +85,55 @@ func createTempDir(info *types.Info, node ast.Node, edit analysis.TextEdit) *ast
 	return dir
 }
 
-// The fix belongs to the nearest test lifetime enclosing the call. Inner
-// subtests often reuse the parent's parameter name, so keep walking outward
-// only while the inner recognized parameter cannot carry the cleanup.
-func nearestTestParam(info *types.Info, cur inspector.Cursor) types.Object {
+// usableTestParam chooses the shortest safe cleanup lifetime. When the
+// created file is discarded, the nearest visible test parameter is enough.
+// Otherwise prefer the outermost visible test parameter, because a subtest
+// cleanup can remove the file before the parent reads its saved path.
+func usableTestParam(pass *analysis.Pass, cur inspector.Cursor, dir *ast.BasicLit) types.Object {
+	candidates := testParamCandidates(pass.TypesInfo, cur)
+	if len(candidates) == 0 {
+		return nil
+	}
+	scope := pass.Pkg.Scope().Innermost(dir.Pos())
+	if scope == nil {
+		return nil
+	}
+	visible := make([]types.Object, 0, len(candidates))
+	for _, param := range candidates {
+		if _, found := scope.LookupParent(param.Name(), dir.Pos()); found == param {
+			visible = append(visible, param)
+		}
+	}
+	if len(visible) == 0 {
+		return nil
+	}
+	if createTempFileDiscarded(cur) {
+		return visible[0]
+	}
+	return visible[len(visible)-1]
+}
+
+func createTempFileDiscarded(cur inspector.Cursor) bool {
+	assign, ok := cur.Parent().Node().(*ast.AssignStmt)
+	if !ok || len(assign.Lhs) != 2 || len(assign.Rhs) != 1 {
+		return false
+	}
+	ident, ok := ast.Unparen(assign.Lhs[0]).(*ast.Ident)
+	return ok && ident.Name == "_"
+}
+
+func testParamCandidates(info *types.Info, cur inspector.Cursor) []types.Object {
+	var params []types.Object
 	for fn := range cur.Enclosing((*ast.FuncDecl)(nil), (*ast.FuncLit)(nil)) {
 		field := firstParam(fn.Node())
 		if field == nil || !isTestParamType(info.TypeOf(field.Type)) {
 			continue
 		}
 		if len(field.Names) > 0 && field.Names[0].Name != "_" {
-			return info.Defs[field.Names[0]]
+			params = append(params, info.Defs[field.Names[0]])
 		}
 	}
-	return nil
+	return params
 }
 
 func firstParam(node ast.Node) *ast.Field {
