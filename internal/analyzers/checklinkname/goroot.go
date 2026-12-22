@@ -45,29 +45,53 @@ func recordPushes(pass *analysis.Pass, files []*ast.File, rs ResolvedSymbols) {
 	}
 	exported := maps.Clone(original)
 	rs[pkgPath] = exported
+	type push struct {
+		local, remotePackage, remoteName, signature string
+	}
+	var pushes []push
 	for _, f := range files {
 		for _, sym := range findLinknames(&silent, f) {
-			recordPush(pass, rs, original, exported, bodies, sym)
+			if !bodies[sym.local] {
+				recordExportedPullTarget(pass, exported, sym)
+				continue
+			}
+			sig, ok := original[sym.local]
+			if !ok {
+				continue
+			}
+			remotePackage, remoteName := splitImportPath(pass.Pkg, sym.remote)
+			pushes = append(pushes, push{sym.local, remotePackage, remoteName, sig})
 		}
+	}
+	for _, p := range pushes {
+		delete(exported, p.local)
+	}
+	for _, p := range pushes {
+		target := exported
+		if p.remotePackage != pkgPath {
+			if rs[p.remotePackage] == nil {
+				rs[p.remotePackage] = make(map[string]string)
+			}
+			target = rs[p.remotePackage]
+		}
+		target[p.remoteName] = p.signature
 	}
 }
 
-func recordPush(pass *analysis.Pass, rs ResolvedSymbols, original, exported map[string]string, bodies map[string]bool, sym linknameSymbols) {
-	pkgPath := pass.Pkg.Path()
-	sig, ok := original[sym.local]
-	if !ok || !bodies[sym.local] {
+// recordExportedPullTarget records a same-package exported function that a
+// body-less linkname pulls. findAllSymbols omits exported functions to keep
+// facts small; this adds only the targets resolution needs.
+func recordExportedPullTarget(pass *analysis.Pass, exported map[string]string, sym linknameSymbols) {
+	remotePackage, remoteName := splitImportPath(pass.Pkg, sym.remote)
+	if remotePackage != pass.Pkg.Path() {
 		return
 	}
-	delete(exported, sym.local)
-	remotePackage, remoteName := splitImportPath(pass.Pkg, sym.remote)
-	target := exported
-	if remotePackage != pkgPath {
-		if rs[remotePackage] == nil {
-			rs[remotePackage] = make(map[string]string)
-		}
-		target = rs[remotePackage]
+	obj, ok := pass.Pkg.Scope().Lookup(remoteName).(*types.Func)
+	if !ok || !obj.Exported() {
+		return
 	}
-	target[remoteName] = sig
+	sig, _ := simplifyType(obj.Type(), 4)
+	exported[remoteName] = sig
 }
 
 func functionsWithBody(files []*ast.File) map[string]bool {
