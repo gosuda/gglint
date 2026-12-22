@@ -30,7 +30,7 @@ func ResolveRevision(ctx context.Context, dir, rev string) (string, error) {
 }
 
 func gitOutput(ctx context.Context, dir string, args ...string) ([]byte, error) {
-	cmd := exec.CommandContext(ctx, "git", args...)
+	cmd := exec.CommandContext(ctx, "git", args...) //nolint:gosec // the executable is constant, caller-owned revisions reject a leading dash, and path operands follow --
 	cmd.Dir = dir
 	data, err := cmd.Output()
 	if err != nil {
