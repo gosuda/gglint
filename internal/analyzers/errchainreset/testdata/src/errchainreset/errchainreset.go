@@ -6,6 +6,18 @@ type codeErr struct{ code int }
 
 func (e *codeErr) Error() string { return "code" }
 
+type formatErr struct{}
+
+func (formatErr) Error() string { return "plain" }
+
+func (formatErr) Format(out fmt.State, verb rune) {
+	if verb == 'v' && out.Flag('+') {
+		_, _ = fmt.Fprint(out, "stack")
+		return
+	}
+	_, _ = fmt.Fprint(out, "plain")
+}
+
 type notError struct{}
 
 func (notError) Error(n int) string { return "not an error" }
@@ -139,4 +151,24 @@ func otherErrorMethod(t notError) error {
 
 func noArguments() error {
 	return fmt.Errorf("plain")
+}
+
+func repeated(err error) error {
+	return fmt.Errorf("%[1]s / %[1]v", err.Error()) // want `fmt\.Errorf passes err\.Error\(\)`
+}
+
+func repeatedPlus(err formatErr) error {
+	return fmt.Errorf("%[1]s / %+[1]s", err.Error()) // want `fmt\.Errorf passes err\.Error\(\)`
+}
+
+func mixed(err error) error {
+	return fmt.Errorf("%[1]s / %[1]T", err.Error()) // want `fmt\.Errorf passes err\.Error\(\)`
+}
+
+func indexedWidth(err, other error) error {
+	return fmt.Errorf("%% %[1]*[2]s / %[2]v / %[3]w", 5, err.Error(), other) // want `fmt\.Errorf passes err\.Error\(\)`
+}
+
+func unsupportedOperand(err, other error) error {
+	return fmt.Errorf("%s / %T", err.Error(), other) // want `fmt\.Errorf passes err\.Error\(\)`
 }

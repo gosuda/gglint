@@ -38,17 +38,17 @@ func (v machineVisitor) step(n ast.Node, s chanState) chanState {
 		return stUnknown
 	}
 	out := s
-	for _, op := range nodeOps(v.info, n, v.key, v.memo.ops) {
+	for _, op := range v.nodeOps(n) {
 		out = stepOp(op, out)
 	}
 	return out
 }
 
-func nodeOps(info *types.Info, n ast.Node, k flow.Key, memo map[ast.Node][]chanOp) []chanOp {
-	ops, ok := memo[n]
+func (v machineVisitor) nodeOps(n ast.Node) []chanOp {
+	ops, ok := v.memo.ops[n]
 	if !ok {
-		ops = opsOf(info, n, k)
-		memo[n] = ops
+		ops = opsOf(v.info, n, v.key, v.inSelect)
+		v.memo.ops[n] = ops
 	}
 	return ops
 }

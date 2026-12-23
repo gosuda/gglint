@@ -2,6 +2,7 @@ package vettool
 
 import (
 	json "encoding/json/v2"
+	"errors"
 	"flag"
 	"fmt"
 	"os"
@@ -178,8 +179,11 @@ func verifiedModuleUnit(unit *unitchecker.Config, roots []string) bool {
 // fails closed to an explicitly empty list, which stages nothing.
 func activeRoots(fixOutput string) []string {
 	data, err := os.ReadFile(filepath.Join(fixOutput, activeRootsFile))
-	if err != nil {
+	if errors.Is(err, os.ErrNotExist) {
 		return nil
+	}
+	if err != nil {
+		return []string{}
 	}
 	var roots []string
 	if err := json.Unmarshal(data, &roots); err != nil || roots == nil {
@@ -300,14 +304,14 @@ func (e *engine) factsOnly(selected []rules.Rule) []*analysis.Analyzer {
 			visit(req)
 		}
 	}
-	for _, a := range e.analyzers(selected) {
+	for _, a := range e.analyzers(selected, true) {
 		visit(a)
 	}
 	return out
 }
 
 func (e *engine) reporting(selected []rules.Rule) []*analysis.Analyzer {
-	built := reportPanics(e.analyzers(selected))
+	built := reportPanics(e.analyzers(selected, false))
 	if e.selected[rules.NolintName] {
 		built = append(built, e.nolintAnalyzer(built))
 	}

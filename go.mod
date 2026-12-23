@@ -17,7 +17,6 @@ require (
 	github.com/go-critic/go-critic v0.15.0
 	github.com/golangci/dupl v0.0.0-20260401084720-c99c5cf5c202
 	github.com/golangci/misspell v0.8.0
-	github.com/golangci/revgrep v0.8.0
 	github.com/gordonklaus/ineffassign v0.2.0
 	github.com/gostaticanalysis/forcetypeassert v0.2.0
 	github.com/gostaticanalysis/nilerr v0.1.2

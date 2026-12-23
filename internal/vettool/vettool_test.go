@@ -1,8 +1,10 @@
 package vettool
 
 import (
-	"io"
+	"errors"
+	"flag"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -87,40 +89,23 @@ func TestBuildReportingUnitAddsNolint(t *testing.T) {
 	}
 }
 
-func captureStderr(t *testing.T, run func()) string {
-	t.Helper()
-	r, w, err := os.Pipe()
-	if err != nil {
-		t.Fatalf("pipe: %v", err)
-	}
-	saved := os.Stderr
-	t.Cleanup(func() { os.Stderr = saved })
-	os.Stderr = w
-	run()
-	os.Stderr = saved
-	if closeErr := w.Close(); closeErr != nil {
-		t.Fatalf("close pipe writer: %v", closeErr)
-	}
-	out, err := io.ReadAll(r)
-	if err != nil {
-		t.Fatalf("read stderr: %v", err)
-	}
-	if err := r.Close(); err != nil {
-		t.Fatalf("close pipe reader: %v", err)
-	}
-	return string(out)
-}
-
 func TestMainReportsMissingConfigAsInternalError(t *testing.T) {
+	const helper = "GGLINT_TEST_MISSING_CONFIG"
+	if os.Getenv(helper) == "1" {
+		os.Exit(Main(flag.Args()))
+	}
 	t.Parallel()
 	missing := filepath.Join(t.TempDir(), "missing.json")
 	unit := writeFile(t, "unit.cfg", []byte(`{"VetxOnly":false}`))
-	code := 0
-	stderr := captureStderr(t, func() { code = Main([]string{"-config=" + missing, unit}) })
-	if code != 3 {
-		t.Fatalf("Main exit code = %d, want 3", code)
+	cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^"+t.Name()+"$", "--", "-config="+missing, unit)
+	cmd.Env = append(os.Environ(), helper+"=1")
+	stdout, err := cmd.Output()
+	exit, ok := errors.AsType[*exec.ExitError](err)
+	if !ok || exit.ExitCode() != 3 || len(stdout) != 0 {
+		t.Fatalf("Main returned %v with stdout %q, want exit 3 and empty stdout", err, stdout)
 	}
-	if !strings.HasPrefix(stderr, "gglint: internal: ") || !strings.Contains(stderr, missing) {
+	stderr := string(exit.Stderr)
+	if !strings.HasPrefix(stderr, "gglint: internal: ") || strings.Count(stderr, missing) != 1 || strings.Count(stderr, "\n") != 1 {
 		t.Fatalf("stderr = %q, want a gglint: internal: line naming %s", stderr, missing)
 	}
 }

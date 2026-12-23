@@ -530,7 +530,7 @@ func run(pass *analysis.Pass) (any, error) {
 	ur := make(UnresolvedLinknames)
 	for _, f := range linknameFiles(pass, rs) {
 		for _, sym := range findLinknames(pass, f) {
-			localSig, ok := localSymbols[sym.local]
+			localSig, ok := declaredLinknameSymbol(pass, sym, localSymbols)
 			if !ok {
 				// The localSymbols only include unexported functions. If we don't
 				// match either of those, then this is a case which can be ignored.
@@ -540,7 +540,7 @@ func run(pass *analysis.Pass) (any, error) {
 			// Note that some of these remote packages may in fact be this
 			// package. We still use a single consistent pass for resolution,
 			// and just use the location of the declaration if it is local.
-			remotePackage, remoteName := splitSymbol(pass.Pkg, sym.remote)
+			remotePackage, remoteName := splitImportPath(pass.Pkg, sym.remote)
 			if _, ok := ur[remotePackage]; !ok {
 				ur[remotePackage] = make(map[string]string)
 			}

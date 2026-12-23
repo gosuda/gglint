@@ -17,6 +17,9 @@ func (e *engine) nolintAnalyzer(requires []*analysis.Analyzer) *analysis.Analyze
 		Doc:      "check //nolint directives for unknown rules, missing names or reasons, and unused suppressions",
 		Requires: requires,
 		Run: func(pass *analysis.Pass) (any, error) {
+			if err := e.checkSources(pass); err != nil {
+				return nil, err
+			}
 			for _, file := range pass.Files {
 				for _, d := range e.stateOf(pass, file).directives {
 					for _, message := range e.problems(d) {
@@ -83,7 +86,8 @@ func (e *engine) unused(d *directive) []string {
 
 func (e *engine) allSelected(tokens []string) bool {
 	for _, t := range tokens {
-		if !e.selected[ruleOf(t)] {
+		rule, check, _ := strings.Cut(t, ":")
+		if !e.selected[rule] || rules.CheckDisabledByMode(rule, check, e.cfg.Mode) {
 			return false
 		}
 	}

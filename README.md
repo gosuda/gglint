@@ -43,13 +43,15 @@ curl -fsSL https://raw.githubusercontent.com/gosuda/gglint/main/install.sh | GGL
 $env:GGLINT_VERSION = 'v0.1.5'; irm https://raw.githubusercontent.com/gosuda/gglint/main/install.ps1 | iex
 ```
 
-The `.sha256` file comes from the same release as the archive, so it detects a damaged download but not a tampered release. To check provenance, run `gh attestation verify` on the archive, as described below.
+Before replacing an existing executable, the installer runs the staged binary and checks that `gglint version` reports the exact release tag. It rejects a directory at the executable path. The `.sha256` file comes from the same release as the archive, so it detects a damaged download but not a tampered release. To check provenance, run `gh attestation verify` on the archive, as described below.
 
 Or build from source with `go install github.com/gosuda/gglint/cmd/gglint@latest`. The binary lands in `$(go env GOPATH)/bin` (or `$GOBIN` when set), so make sure that directory is on your `PATH`. Prebuilt archives for Linux, macOS, and Windows on amd64 and arm64 are on [GitHub Releases](https://github.com/gosuda/gglint/releases), each with a `.sha256` file and a build provenance attestation (`gh attestation verify <archive> --repo gosuda/gglint`). They still need a Go toolchain on `PATH`, because gglint loads packages through `go`. `gglint update` replaces the running binary with the latest release archive for its platform. Before installing, it uses the GitHub CLI to check that the selected tag's commit belongs to `main` and that the archive's build provenance names that exact commit as both its source and signing workflow revision. It needs `gh` on `PATH` and logged in. It does nothing when the binary is already at or past the latest release, and it always installs over a build with no version, such as `(devel)`.
 
+`gglint update` sets a five-minute deadline for download and verification. It stops before replacement if you cancel or another installation changes the executable. If an interrupted process leaves an empty `.update.lock` directory beside the executable, verify that no updater is running before you remove that directory.
+
 [`skills/gglint/SKILL.md`](skills/gglint/SKILL.md) teaches a coding agent to run gglint, read its exit codes and findings, and repair findings without weakening the gate. Install it with `gh skill install gosuda/gglint gglint`, or copy the directory into your agent's skills folder. That command installs from the latest release tag, so it finds the skill only in releases after 0.1.2; until then, pass `--pin <commit>` with a `main` commit that contains the file. The skill expects the `gglint` binary and a Go toolchain on `PATH`.
 
-To release, run `gh workflow run release.yml --ref main -f version=<major.minor.patch>`. The run tags main, builds and smoke-tests the six archives, and publishes the release.
+To release, run `gh workflow run release.yml --ref main -f version=<major.minor.patch>`. The workflow tags main and checks the checksum, module, version, platform and source revision of all six archives. It runs the packaged binary against clean and faulty Go modules on Linux and macOS (amd64 and arm64) and Windows (amd64). Windows arm64 is cross-built and checked without execution. Publication requires all checks to pass.
 
 ## Quick start
 
@@ -78,6 +80,8 @@ A clean run prints `gglint: 0 findings in 0 files (mode standard)` and exits 0. 
 | `gglint version` | Prints `gglint <module version> <Go version>`. |
 
 `gglint run -h` and `gglint rules -h` print the command's flags to stderr and exit 2.
+
+`rules` and `version` reject extra positional arguments. An explicit empty flag value is a usage error. Omit the flag to keep its default.
 
 ### `gglint run`
 
@@ -112,6 +116,8 @@ path:line:col: message [token]<TAB>related: path:line:col: message<TAB>fix: <mes
 
 gglint: N findings in F files (mode M) rule=count rule=count
 ```
+
+In `agent` and `text`, line breaks in messages become spaces. Paths with tabs or line breaks and messages with tabs use Go string quoting. JSON preserves the original strings.
 
 `text` format indents related positions and fixes on their own lines. `json` format prints one object with `mode`, `config` when set, and a `findings` array. In `agent` and `text`, each finding carries a token: the rule name, or `rule:check` when the rule runs more than one analyzer, for example `staticcheck:SA1015` or `chanstate:doubleclose`. In `json`, the same value is split into separate `rule` and `check` fields, so the first example reads `"rule": "staticcheck", "check": "SA1015"`.
 
@@ -181,7 +187,7 @@ A token is a rule name, which suppresses every check of that rule, or `rule:chec
 | Where the comment is | What it covers |
 |---|---|
 | At the end of a line of code | That line. |
-| Alone on its line | The next declaration or statement, through its last line. |
+| Alone on its line | The next declaration, statement, spec, or field in the same list, through its last line. A directive at the end of a block or clause stays unused. |
 | Before the `package` clause | The whole file. |
 
 The `nolint` rule checks the directives themselves: it reports malformed or unknown rules, directives that name no rule (`standard` and above) or lack a reason (`strict`), and suppressions that no selected rule needed; a directive that names any unselected rule is left alone. `typecheck` findings cannot be suppressed.

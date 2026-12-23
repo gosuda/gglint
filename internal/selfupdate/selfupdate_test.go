@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"net/http"
@@ -13,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/gosuda/gglint/internal/selfupdate"
 )
@@ -22,17 +24,31 @@ const latest = "v9.9.9"
 // release serves the GitHub release URL shapes for one tag.
 func release(t *testing.T, goos string) *httptest.Server {
 	t.Helper()
-	name := fmt.Sprintf("gglint-%s-%s-amd64", latest, goos)
-	asset, archive := name+".tar.gz", tarGz(t, name+"/gglint", "new binary")
+	return releaseWith(t, goos, "amd64", latest, "new binary")
+}
+
+func releaseWith(t *testing.T, goos, arch, tag, body string) *httptest.Server {
+	t.Helper()
+	name := fmt.Sprintf("gglint-%s-%s-%s", tag, goos, arch)
+	var asset string
+	var archive []byte
 	if goos == "windows" {
-		asset, archive = name+".zip", zipped(t, name+"/gglint.exe", "new binary")
+		asset, archive = name+".zip", zipped(t, name+"/gglint.exe", body)
+	} else {
+		asset, archive = name+".tar.gz", tarGz(t, name+"/gglint", body)
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /releases/latest", func(w http.ResponseWriter, r *http.Request) {
-		http.Redirect(w, r, "/releases/tag/"+latest, http.StatusFound)
+		http.Redirect(w, r, "/releases/tag/"+tag, http.StatusFound)
 	})
-	mux.HandleFunc("GET /releases/download/"+latest+"/"+asset, func(w http.ResponseWriter, _ *http.Request) {
+	download := "GET /releases/download/" + tag + "/" + asset
+	mux.HandleFunc(download, func(w http.ResponseWriter, _ *http.Request) {
 		if _, err := w.Write(archive); err != nil {
+			t.Error(err)
+		}
+	})
+	mux.HandleFunc(download+".sha256", func(w http.ResponseWriter, _ *http.Request) {
+		if _, err := fmt.Fprintf(w, "%x  %s\n", sha256.Sum256(archive), asset); err != nil {
 			t.Error(err)
 		}
 	})
@@ -82,18 +98,88 @@ func accept(context.Context, string, string) error { return nil }
 
 func run(t *testing.T, srv *httptest.Server, goos, current string, verify func(context.Context, string, string) error) (selfupdate.Result, string, error) {
 	t.Helper()
+	cfg := updateConfig(t, srv)
+	cfg.GOOS, cfg.Current, cfg.Verify = goos, current, verify
+	res, err := selfupdate.Update(t.Context(), cfg)
+	return res, installed(t, cfg.Exe), err
+}
+
+func updateConfig(t *testing.T, srv *httptest.Server) selfupdate.Config {
+	t.Helper()
 	exe := filepath.Join(t.TempDir(), "gglint")
 	if err := os.WriteFile(exe, []byte("old binary"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	res, err := selfupdate.Update(t.Context(), selfupdate.Config{
-		Repo: srv.URL, Current: current, Exe: exe, GOOS: goos, GOARCH: "amd64", Client: srv.Client(), Verify: verify,
-	})
-	got, rerr := os.ReadFile(exe)
-	if rerr != nil {
-		t.Fatal(rerr)
+	return selfupdate.Config{
+		Repo: srv.URL, Current: "v0.1.0", Exe: exe, GOOS: "linux", GOARCH: "amd64", Client: srv.Client(), Verify: accept,
 	}
-	return res, string(got), err
+}
+
+func installed(t *testing.T, exe string) string {
+	t.Helper()
+	entries, err := os.ReadDir(filepath.Dir(exe))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		if entry.Name() != "gglint" && entry.Name() != "gglint.old" {
+			t.Fatalf("left an update file %s", entry.Name())
+		}
+	}
+	got, err := os.ReadFile(exe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(got)
+}
+
+func TestUpdate_canceledAtVerification(t *testing.T) {
+	t.Parallel()
+	cfg := updateConfig(t, release(t, "linux"))
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	cfg.Verify = func(context.Context, string, string) error {
+		cancel()
+		return nil
+	}
+	res, err := selfupdate.Update(ctx, cfg)
+	if got := installed(t, cfg.Exe); !errors.Is(err, context.Canceled) || res.Updated || got != "old binary" {
+		t.Fatalf("result %+v, binary %q, err %v", res, got, err)
+	}
+}
+
+func TestUpdate_preservesNewerInstallation(t *testing.T) {
+	t.Parallel()
+	newer := updateConfig(t, release(t, "linux"))
+	older := newer
+	srv := releaseWith(t, "linux", "amd64", "v1.0.0", "stale binary")
+	older.Repo, older.Client = srv.URL, srv.Client()
+	// The newer invocation completes while the older download is verified.
+	older.Verify = func(ctx context.Context, _, _ string) error {
+		if res, err := selfupdate.Update(ctx, newer); err != nil || !res.Updated {
+			t.Fatalf("competing update: %+v, %v", res, err)
+		}
+		return nil
+	}
+	res, err := selfupdate.Update(t.Context(), older)
+	if got := installed(t, older.Exe); err == nil || res.Updated || got != "new binary" {
+		t.Fatalf("result %+v, binary %q, err %v", res, got, err)
+	}
+}
+
+func TestUpdate_stalledRequestHonorsDeadline(t *testing.T) {
+	t.Parallel()
+	srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		<-r.Context().Done()
+	}))
+	defer srv.Close()
+	cfg := updateConfig(t, srv)
+	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer cancel()
+	res, err := selfupdate.Update(ctx, cfg)
+	if got := installed(t, cfg.Exe); !errors.Is(err, context.DeadlineExceeded) || res.Updated || got != "old binary" {
+		t.Fatalf("result %+v, binary %q, err %v", res, got, err)
+	}
 }
 
 func TestUpdate_replacesOlderBinaryFromEachArchiveLayout(t *testing.T) {
