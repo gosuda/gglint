@@ -300,3 +300,36 @@ func repeatedTryGoResetAfterLaunch() error {
 	}
 	return a.Wait()
 }
+
+func repeatedTryGoSelfAssignmentPreservesReceiver() error {
+	var a, b errgroup.Group
+	p := &a
+	for i := 0; i < 2; i++ {
+		started := make(chan struct{})
+		p, _ = &b, p.TryGo(func() error {
+			<-started
+			p = &b
+			return p.Wait() // want "so it waits for itself"
+		})
+		p = p
+		close(started)
+		if i == 0 {
+			_ = a.Wait()
+		}
+	}
+	return a.Wait()
+}
+
+func returningTupleWritePreservesBinding(skip bool, groups map[string]*errgroup.Group) error {
+	var a errgroup.Group
+	p := &a
+	if skip {
+		p, _ = groups["spare"]
+		return nil
+	}
+	p.Go(func() error {
+		p = &a
+		return p.Wait() // want "so it waits for itself"
+	})
+	return a.Wait()
+}

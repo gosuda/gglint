@@ -158,7 +158,7 @@ func repeatedLaunchWrites(pass *analysis.Pass, fn ast.Node, key flow.Key, site a
 	if loop.Body == nil {
 		loop = inner
 	}
-	if loop.Body == nil || overwritesBeforeLaunch(pass, fn, loop, key, site) {
+	if loop.Body == nil {
 		return nil
 	}
 	var out []ast.Expr
@@ -175,12 +175,15 @@ func repeatedLaunchWrites(pass *analysis.Pass, fn ast.Node, key flow.Key, site a
 		}
 		return true
 	})
+	if overwritesBeforeLaunch(pass, fn, loop, key, site, out) {
+		return nil
+	}
 	return out
 }
 
 // overwritesBeforeLaunch reports whether every trip back to site crosses a
 // receiver write outside the launching assignment itself.
-func overwritesBeforeLaunch(pass *analysis.Pass, fn ast.Node, loop flow.Loop, key flow.Key, site ast.Node) bool {
+func overwritesBeforeLaunch(pass *analysis.Pass, fn ast.Node, loop flow.Loop, key flow.Key, site ast.Node, candidates []ast.Expr) bool {
 	graph := flow.NewGraph(pass, fn)
 	var writes []ast.Node
 	ast.Inspect(loop.Body, func(n ast.Node) bool {
@@ -188,7 +191,7 @@ func overwritesBeforeLaunch(pass *analysis.Pass, fn ast.Node, loop flow.Loop, ke
 			return false
 		}
 		assign, ok := n.(*ast.AssignStmt)
-		if ok && !expressionsContain(assign.Rhs, site) && assignmentWritesExactKey(pass.TypesInfo, assign, key) {
+		if ok && !expressionsContain(assign.Rhs, site) && assignmentWritesExactKey(pass.TypesInfo, assign, key) && !assignmentCanPreserveKeys(pass.TypesInfo, assign, key, candidates) {
 			writes = append(writes, assign)
 		}
 		return true
@@ -205,6 +208,44 @@ func overwritesBeforeLaunch(pass *analysis.Pass, fn ast.Node, loop flow.Loop, ke
 		return false
 	}
 	return !graph.Reaches(site, site, avoid)
+}
+
+func assignmentCanPreserveKeys(info *types.Info, assign *ast.AssignStmt, key flow.Key, candidates []ast.Expr) bool {
+	if len(assign.Lhs) != len(assign.Rhs) {
+		return true
+	}
+	for index, lhs := range assign.Lhs {
+		written, ok := assignmentKeyOf(info, lhs)
+		if !ok || written != key || index >= len(assign.Rhs) {
+			continue
+		}
+		rhsKey, ok := receiverExprKey(info, assign.Rhs[index])
+		if !ok {
+			return true
+		}
+		if rhsKey == key {
+			return true
+		}
+		for _, candidate := range candidates {
+			candidateKey, ok := receiverExprKey(info, candidate)
+			if ok && rhsKey == candidateKey {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func receiverExprKey(info *types.Info, expr ast.Expr) (flow.Key, bool) {
+	switch x := ast.Unparen(expr).(type) {
+	case *ast.UnaryExpr:
+		if x.Op == token.AND {
+			return flow.KeyOf(info, x.X)
+		}
+	case *ast.Ident:
+		return flow.KeyOf(info, x)
+	}
+	return flow.Key{}, false
 }
 
 func assignmentWritesExactKey(info *types.Info, assign *ast.AssignStmt, key flow.Key) bool {
@@ -293,7 +334,7 @@ func (s *bindingSearch) collect(stmt ast.Stmt, lhs, rhs []ast.Expr) {
 	}
 	value := boundKeyRHS(s.info, lhs, rhs, s.key)
 	if value == nil {
-		if assignmentOverlapsKey(s.info, lhs, s.key) {
+		if assignmentOverlapsKey(s.info, lhs, s.key) && (s.graph == nil || s.graph.Reaches(stmt, s.site, nil)) {
 			s.recordUnknown(stmt.Pos())
 		}
 		return
@@ -546,6 +587,7 @@ const (
 type groupIdentity struct {
 	key   flow.Key
 	class identityClass
+	alloc ast.Expr
 }
 
 func resolveIdentIdentity(info *types.Info, files []*ast.File, id *ast.Ident, depth int) (groupIdentity, bool) {
@@ -582,7 +624,7 @@ func resolveBoundIdentity(info *types.Info, files []*ast.File, key flow.Key, bou
 		return groupIdentity{key: pointee, class: identityAddress}, true
 	case *ast.CallExpr:
 		if isNewCall(info, x) {
-			return groupIdentity{key: key, class: identityFresh}, true
+			return groupIdentity{key: key, class: identityFresh, alloc: x}, true
 		}
 	}
 	return groupIdentity{}, false

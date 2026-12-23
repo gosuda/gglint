@@ -922,3 +922,18 @@ func doneskipReportedWholeHolderNewestBinding(stop bool) {
 	}()
 	b.Wait()
 }
+
+func doneskipSilentNamedFreshParameterReplacement(p *sync.WaitGroup, stop bool) {
+	p.Add(1)
+	p.Done()
+	fresh := new(sync.WaitGroup)
+	p = fresh
+	go func() {
+		if stop {
+			return
+		}
+		p.Add(1)
+		p.Done()
+	}()
+	p.Wait()
+}

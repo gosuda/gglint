@@ -63,8 +63,13 @@ func assignmentProvesDifferentReceiver(check replacementCheck, assign *ast.Assig
 	if !ok {
 		return false
 	}
-	if replacement.class == identityFresh && replacement.key.Root == nil {
-		return true
+	if replacement.class == identityFresh {
+		if replacement.key.Root == nil {
+			return true
+		}
+		if replacement.alloc != nil && check.graph.Reaches(check.add, replacement.alloc, nil) && check.graph.Dominates(replacement.alloc, assign) {
+			return true
+		}
 	}
 	current, ok := currentReceiverIdentity(check)
 	if !ok || current.class == identityOpaque {
@@ -98,7 +103,7 @@ func assignedReceiverIdentity(info *types.Info, files []*ast.File, rhs ast.Expr)
 			return groupIdentity{}, false
 		}
 		if _, ok := ast.Unparen(x.X).(*ast.CompositeLit); ok {
-			return groupIdentity{class: identityFresh}, true
+			return groupIdentity{class: identityFresh, alloc: x}, true
 		}
 		key, ok := flow.KeyOf(info, x.X)
 		if !ok {
