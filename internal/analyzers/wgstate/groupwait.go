@@ -219,18 +219,25 @@ func assignmentCanPreserveKeys(info *types.Info, assign *ast.AssignStmt, key flo
 		if !ok || written != key || index >= len(assign.Rhs) {
 			continue
 		}
-		rhsKey, ok := receiverExprKey(info, assign.Rhs[index])
-		if !ok {
+		if assignmentRHSMayPreserveKey(info, assign.Rhs[index], key, candidates) {
 			return true
 		}
-		if rhsKey == key {
+	}
+	return false
+}
+
+func assignmentRHSMayPreserveKey(info *types.Info, rhs ast.Expr, key flow.Key, candidates []ast.Expr) bool {
+	rhsKey, ok := receiverExprKey(info, rhs)
+	if !ok {
+		return true
+	}
+	if rhsKey == key {
+		return true
+	}
+	for _, candidate := range candidates {
+		candidateKey, ok := receiverExprKey(info, candidate)
+		if ok && rhsKey == candidateKey {
 			return true
-		}
-		for _, candidate := range candidates {
-			candidateKey, ok := receiverExprKey(info, candidate)
-			if ok && rhsKey == candidateKey {
-				return true
-			}
 		}
 	}
 	return false
@@ -334,9 +341,7 @@ func (s *bindingSearch) collect(stmt ast.Stmt, lhs, rhs []ast.Expr) {
 	}
 	value := boundKeyRHS(s.info, lhs, rhs, s.key)
 	if value == nil {
-		if assignmentOverlapsKey(s.info, lhs, s.key) && (s.graph == nil || s.graph.Reaches(stmt, s.site, nil)) {
-			s.recordUnknown(stmt.Pos())
-		}
+		s.recordUnboundOverlap(stmt, lhs)
 		return
 	}
 	b := bindingValue{stmt: stmt, rhs: value, pos: stmt.Pos()}
@@ -346,6 +351,12 @@ func (s *bindingSearch) collect(stmt ast.Stmt, lhs, rhs []ast.Expr) {
 	}
 	if s.best == nil || b.pos > s.best.pos {
 		s.recordUnknown(b.pos)
+	}
+}
+
+func (s *bindingSearch) recordUnboundOverlap(stmt ast.Stmt, lhs []ast.Expr) {
+	if assignmentOverlapsKey(s.info, lhs, s.key) && (s.graph == nil || s.graph.Reaches(stmt, s.site, nil)) {
+		s.recordUnknown(stmt.Pos())
 	}
 }
 

@@ -63,19 +63,21 @@ func assignmentProvesDifferentReceiver(check replacementCheck, assign *ast.Assig
 	if !ok {
 		return false
 	}
-	if replacement.class == identityFresh {
-		if replacement.key.Root == nil {
-			return true
-		}
-		if replacement.alloc != nil && check.graph.Reaches(check.add, replacement.alloc, nil) && check.graph.Dominates(replacement.alloc, assign) {
-			return true
-		}
+	if replacement.class == identityFresh && freshReplacementProven(check, replacement, assign) {
+		return true
 	}
 	current, ok := currentReceiverIdentity(check)
 	if !ok || current.class == identityOpaque {
 		return false
 	}
 	return replacement.key != current.key
+}
+
+func freshReplacementProven(check replacementCheck, replacement groupIdentity, assign *ast.AssignStmt) bool {
+	if replacement.key.Root == nil {
+		return true
+	}
+	return replacement.alloc != nil && check.graph.Reaches(check.add, replacement.alloc, nil) && check.graph.Dominates(replacement.alloc, assign)
 }
 
 func projectedAssignmentRHS(assign *ast.AssignStmt, index int, written, receiver flow.Key) (ast.Expr, bool) {
