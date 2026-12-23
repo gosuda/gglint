@@ -473,3 +473,36 @@ func directLiteralOuterWriteBeforeNestedLaunch() error {
 	}()
 	return b.Wait()
 }
+
+func conditionalInnerRebindingDoesNotHideSelfWait(switchGroup bool) error {
+	var a, b errgroup.Group
+	p := &a
+	func() {
+		if switchGroup {
+			func() { p = &b }()
+		}
+	}()
+	func() {
+		p.Go(func() error {
+			p = &a
+			return p.Wait() // want "so it waits for itself"
+		})
+	}()
+	return a.Wait()
+}
+
+func directLiteralRestoredOuterWriteSelfWait() error {
+	var a, b errgroup.Group
+	p := &a
+	func() {
+		p = &b
+		p = &a
+	}()
+	func() {
+		p.Go(func() error {
+			p = &a
+			return p.Wait() // want "so it waits for itself"
+		})
+	}()
+	return a.Wait()
+}

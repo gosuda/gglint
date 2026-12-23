@@ -66,20 +66,24 @@ func assignmentProvesDifferentReceiver(check replacementCheck, assign *ast.Assig
 	if !ok {
 		return false
 	}
-	if replacement.class == identityFresh && freshReplacementProven(check, replacement, assign) {
-		return true
+	if replacement.class == identityFresh {
+		return freshReplacementProven(check, replacement, assign) && freshReplacementAtSpawn(check, replacement)
 	}
-	current, currentOK := currentReceiverIdentity(check)
-	if !currentOK {
+	return nonFreshReplacementAtSpawn(check, rhs, replacement)
+}
+
+func nonFreshReplacementAtSpawn(check replacementCheck, rhs ast.Expr, replacement groupIdentity) bool {
+	current, ok := currentReceiverIdentity(check)
+	if !ok {
 		return false
 	}
-	if replacement.class == identityOpaque {
-		return parameterReplacesLocalValue(check, rhs, current)
-	}
-	if current.class == identityOpaque {
+	if replacement.class == identityOpaque && !parameterReplacesLocalValue(check, rhs, current) {
 		return false
 	}
-	return replacement.key != current.key
+	if replacement.class != identityOpaque && (current.class == identityOpaque || replacement.key == current.key) {
+		return false
+	}
+	return receiverStillDifferentAtSpawn(check, current)
 }
 
 func parameterReplacesLocalValue(check replacementCheck, rhs ast.Expr, current groupIdentity) bool {
@@ -90,13 +94,21 @@ func parameterReplacesLocalValue(check replacementCheck, rhs ast.Expr, current g
 	return sameDirectFunction(check.info, check.files, obj, current.key.Root)
 }
 
+func provenUnchangedParameter(info *types.Info, files []*ast.File, obj types.Object) bool {
+	if obj == nil || !declaredParameter(info, files, obj) || objectReassigned(info, files, obj) {
+		return false
+	}
+	owner := directFunctionOwner(info, files, obj)
+	return owner != nil && !objectAddressTaken(info, owner, obj)
+}
+
 func unchangedParameterObject(info *types.Info, files []*ast.File, expr ast.Expr) types.Object {
 	id, ok := ast.Unparen(expr).(*ast.Ident)
 	if !ok {
 		return nil
 	}
 	obj := info.Uses[id]
-	if obj == nil || !declaredParameter(info, files, obj) || objectReassigned(info, files, obj) {
+	if !provenUnchangedParameter(info, files, obj) {
 		return nil
 	}
 	return obj
@@ -150,7 +162,7 @@ func assignedReceiverIdentity(info *types.Info, files []*ast.File, rhs ast.Expr)
 		return resolveIdentIdentity(info, files, x, 0)
 	case *ast.CallExpr:
 		if isNewCall(info, x) {
-			return groupIdentity{class: identityFresh}, true
+			return groupIdentity{class: identityFresh, alloc: x}, true
 		}
 	}
 	return groupIdentity{}, false
@@ -171,7 +183,38 @@ func receiverProjection(written, receiver flow.Key) ([]string, bool) {
 }
 
 func currentReceiverIdentity(check replacementCheck) (groupIdentity, bool) {
-	bound, uncertain := searchBindingKey(check.pass, check.info, check.files, check.graph, check.key, check.add)
+	return receiverIdentityAt(check, check.add)
+}
+
+func freshReplacementAtSpawn(check replacementCheck, replacement groupIdentity) bool {
+	final, ok := receiverIdentityAt(check, check.site)
+	return ok && sameReceiverIdentity(final, replacement)
+}
+
+func receiverStillDifferentAtSpawn(check replacementCheck, current groupIdentity) bool {
+	final, ok := receiverIdentityAt(check, check.site)
+	if !ok || sameReceiverIdentity(final, current) {
+		return false
+	}
+	return provenFinalDifferentReceiver(check, final, current)
+}
+
+func provenFinalDifferentReceiver(check replacementCheck, final, current groupIdentity) bool {
+	if provenDifferentReceiver(final, current) {
+		return true
+	}
+	if final.class != identityOpaque || !localValueIdentity(current) {
+		return false
+	}
+	obj := final.key.Root
+	if !provenUnchangedParameter(check.info, check.files, obj) {
+		return false
+	}
+	return sameDirectFunction(check.info, check.files, obj, current.key.Root)
+}
+
+func receiverIdentityAt(check replacementCheck, site ast.Node) (groupIdentity, bool) {
+	bound, uncertain := searchBindingKey(check.pass, check.info, check.files, check.graph, check.key, site)
 	if uncertain {
 		return groupIdentity{}, false
 	}

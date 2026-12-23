@@ -30,10 +30,10 @@ type receiverValue struct {
 	different bool
 }
 
-func newReceiverFlow(info *types.Info, files []*ast.File, lit *ast.FuncLit, graph *flow.Graph, parameter, actual flow.Key) (*receiverFlow, bool) {
+func newReceiverFlow(info *types.Info, files []*ast.File, lit *ast.FuncLit, graph *flow.Graph, parameter, actual flow.Key) *receiverFlow {
 	actualIdentity, ok := definedReceiverIdentity(info, files, actual)
 	if !ok {
-		return nil, false
+		actualIdentity = groupIdentity{class: identityOpaque}
 	}
 	return &receiverFlow{
 		info:      info,
@@ -45,7 +45,7 @@ func newReceiverFlow(info *types.Info, files []*ast.File, lit *ast.FuncLit, grap
 		current:   receiverValue{identity: actualIdentity},
 		env:       make(map[types.Object]aliasBinding),
 		writes:    aliasWrites(info, lit),
-	}, true
+	}
 }
 
 func (f *receiverFlow) applyAssignment(assign *ast.AssignStmt) {
@@ -170,14 +170,14 @@ func replacementReceiverValue(next groupIdentity, current receiverValue, actual 
 }
 
 func sameReceiverIdentity(a, b groupIdentity) bool {
-	if a.key.Root != nil && a.key == b.key {
-		return true
+	if a.class == identityFresh || b.class == identityFresh {
+		return a.class == identityFresh && b.class == identityFresh && a.alloc != nil && a.alloc == b.alloc
 	}
-	return a.class == identityFresh && b.class == identityFresh && a.alloc != nil && a.alloc == b.alloc
+	return a.key.Root != nil && a.key == b.key
 }
 
 func provenDifferentReceiver(replacement, current groupIdentity) bool {
-	if replacement.class == identityFresh {
+	if replacement.class == identityFresh || replacement.class == identityDistinct {
 		return true
 	}
 	if parameterLocalDisjoint(replacement, current) {
@@ -232,6 +232,9 @@ func (f *receiverFlow) identIdentity(id *ast.Ident, site ast.Node) (groupIdentit
 		if f.aliasStable(obj, binding, site) {
 			return binding.identity, true
 		}
+		if f.aliasProvenDistinct(obj, binding, site) {
+			return groupIdentity{class: identityDistinct}, true
+		}
 		return groupIdentity{}, false
 	}
 	if !f.provenParameter(obj, f.actual.key.Root) {
@@ -242,6 +245,40 @@ func (f *receiverFlow) identIdentity(id *ast.Ident, site ast.Node) (groupIdentit
 		return groupIdentity{}, false
 	}
 	return groupIdentity{key: key, class: identityParameter}, true
+}
+
+func (f *receiverFlow) aliasProvenDistinct(obj types.Object, binding aliasBinding, site ast.Node) bool {
+	if !provenDifferentReceiver(binding.identity, f.actual) {
+		return false
+	}
+	for _, write := range f.writes[obj] {
+		if write == binding.at {
+			continue
+		}
+		crossesBinding := func(n ast.Node) bool {
+			return f.graph.SameNode(n, binding.at)
+		}
+		if !f.graph.Reaches(write, site, crossesBinding) {
+			continue
+		}
+		identity, ok := f.writtenAliasIdentity(write, obj)
+		if !ok || !provenDifferentReceiver(identity, f.actual) {
+			return false
+		}
+	}
+	return true
+}
+
+func (f *receiverFlow) writtenAliasIdentity(assign *ast.AssignStmt, obj types.Object) (groupIdentity, bool) {
+	if len(assign.Lhs) != len(assign.Rhs) {
+		return groupIdentity{}, false
+	}
+	for i, lhs := range assign.Lhs {
+		if assignmentObject(f.info, lhs) == obj {
+			return assignedReceiverIdentity(f.info, f.files, assign.Rhs[i])
+		}
+	}
+	return groupIdentity{}, false
 }
 
 func (f *receiverFlow) aliasStable(obj types.Object, binding aliasBinding, site ast.Node) bool {
@@ -267,7 +304,7 @@ func (f *receiverFlow) provenParameter(obj, local types.Object) bool {
 }
 
 func unchangedOuterParameter(info *types.Info, files []*ast.File, lit *ast.FuncLit, obj types.Object) bool {
-	return obj != nil && !callbackParameter(info, lit, obj) && declaredParameter(info, files, obj) && !objectReassigned(info, files, obj)
+	return obj != nil && !callbackParameter(info, lit, obj) && provenUnchangedParameter(info, files, obj)
 }
 
 func sameDirectFunction(info *types.Info, files []*ast.File, a, b types.Object) bool {

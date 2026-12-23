@@ -131,7 +131,7 @@ func originalGroupKeys(pass *analysis.Pass, fn ast.Node, key flow.Key, site ast.
 
 func originalGroupKey(pass *analysis.Pass, fn ast.Node, key flow.Key, site ast.Node) flow.Key {
 	rhs, uncertain := reachingBinding(pass, fn, key.Root, site)
-	if uncertain {
+	if rhs == nil && uncertain {
 		return key
 	}
 	if rhs == nil {
@@ -323,6 +323,7 @@ type bindingSearch struct {
 	best         *bindingValue
 	uncertain    bool
 	uncertainPos token.Pos
+	interfering  []ast.Node
 }
 
 func (s *bindingSearch) visit(n ast.Node) bool {
@@ -381,6 +382,7 @@ func (s *bindingSearch) collect(stmt ast.Stmt, lhs, rhs []ast.Expr) {
 		return
 	}
 	if s.best == nil || b.pos > s.best.pos {
+		s.interfering = append(s.interfering, stmt)
 		s.recordUnknown(b.pos)
 	}
 }
@@ -530,8 +532,8 @@ func (s *bindingSearch) dominatesLaunch(stmt ast.Stmt) bool {
 		if s.outerGraph.Dominates(stmt, s.outerSite) {
 			return true
 		}
-		invocation := directInvocationProxy(s.parents, stmt)
-		return invocation != nil && s.outerGraph.Dominates(invocation, s.outerSite) && firstTransparentLiteralStatement(s.parents, stmt)
+		invocation, nested := synchronousInvocation(s.parents, stmt)
+		return invocation != nil && !nested && s.outerGraph.Dominates(invocation, s.outerSite) && unconditionalLiteralStatement(s.parents, stmt)
 	}
 	if s.graph != nil {
 		return s.graph.Dominates(stmt, s.site)
@@ -551,13 +553,25 @@ func (s *bindingSearch) recordDominating(b bindingValue) {
 }
 
 func (s *bindingSearch) result() (ast.Expr, bool) {
-	if s.uncertain {
+	if s.best == nil {
+		return nil, s.uncertain
+	}
+	if s.uncertain && !s.bestCanBypassInterference() {
 		return nil, true
 	}
-	if s.best == nil {
-		return nil, false
+	return s.best.rhs, s.uncertain
+}
+
+func (s *bindingSearch) bestCanBypassInterference() bool {
+	if s.graph == nil || len(s.interfering) == 0 {
+		return false
 	}
-	return s.best.rhs, false
+	if slices.ContainsFunc(s.interfering, func(write ast.Node) bool { return conditionallyInvokedWrite(s.parents, write) }) {
+		return true
+	}
+	return s.graph.Reaches(s.best.stmt, s.site, func(n ast.Node) bool {
+		return slices.ContainsFunc(s.interfering, func(write ast.Node) bool { return s.graph.SameNode(n, write) })
+	})
 }
 
 func expressionsContain(exprs []ast.Expr, node ast.Node) bool {
@@ -759,6 +773,7 @@ const (
 	identityFresh
 	identityAddress
 	identityParameter
+	identityDistinct
 )
 
 type groupIdentity struct {

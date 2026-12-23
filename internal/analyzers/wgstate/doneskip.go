@@ -149,10 +149,7 @@ func receiverFieldType(current types.Type, name string) (types.Type, bool) {
 }
 
 func callbackReplacesKey(info *types.Info, files []*ast.File, lit *ast.FuncLit, graph *flow.Graph, done doneCall, actual flow.Key) bool {
-	flowState, ok := newReceiverFlow(info, files, lit, graph, done.key, actual)
-	if !ok {
-		return false
-	}
+	flowState := newReceiverFlow(info, files, lit, graph, done.key, actual)
 	for _, assign := range dominatingAssignments(lit, graph, done.node) {
 		flowState.applyAssignment(assign)
 	}

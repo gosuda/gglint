@@ -1180,3 +1180,101 @@ func doneskipReportedParallelWholeFieldAssignment(stop bool) {
 	}(holder)
 	holder.wg.Wait()
 }
+
+func doneskipReportedTupleAliasRestore(restore, stop bool, groups map[string]*sync.WaitGroup) {
+	var wg, spare sync.WaitGroup
+	wg.Add(1)
+	go func(w *sync.WaitGroup) {
+		saved := &spare
+		if restore {
+			saved, _ = groups["original"]
+		}
+		w = saved
+		if stop {
+			return // want "skips w.Done"
+		}
+		w.Done()
+	}(&wg)
+	wg.Wait()
+}
+
+func doneskipReportedParallelAliasFieldAssignment(stop bool) {
+	var a, spare sync.WaitGroup
+	holder := doneHold{wg: &a}
+	holder.wg.Add(1)
+	go func(local doneHold) {
+		saved := local.wg
+		saved, local = &spare, doneHold{wg: saved}
+		if stop {
+			return // want "skips local.wg.Done"
+		}
+		local.wg.Done()
+	}(holder)
+	holder.wg.Wait()
+}
+
+func doneskipReportedTemporaryParameterReplacement(other *sync.WaitGroup, stop bool) {
+	var a sync.WaitGroup
+	p := &a
+	p.Add(1)
+	p = other
+	p = &a
+	go func(w *sync.WaitGroup) {
+		if stop {
+			return // want "skips w.Done"
+		}
+		w.Done()
+	}(p)
+	a.Wait()
+}
+
+func doneskipReportedIndirectParameterWrite(other *sync.WaitGroup, stop bool) {
+	var a sync.WaitGroup
+	a.Add(1)
+	ptr := &other
+	*ptr = &a
+	go func(w *sync.WaitGroup) {
+		w = other
+		if stop {
+			return // want "skips w.Done"
+		}
+		w.Done()
+	}(&a)
+	a.Wait()
+}
+
+func doneskipSafeReassignedArgumentFreshReplacement(stop bool) {
+	var a, b sync.WaitGroup
+	p := &a
+	p = &b
+	p.Add(1)
+	p.Done()
+	go func(w *sync.WaitGroup) {
+		if stop {
+			return
+		}
+		w = new(sync.WaitGroup)
+		w.Add(1)
+		w.Done()
+	}(p)
+	p.Wait()
+}
+
+func doneskipSafeMergedFreshAliasReplacement(choose, stop bool) {
+	var caller sync.WaitGroup
+	caller.Add(1)
+	go func(w *sync.WaitGroup) {
+		defer caller.Done()
+		target := new(sync.WaitGroup)
+		if choose {
+			target = new(sync.WaitGroup)
+		}
+		w = target
+		if stop {
+			return
+		}
+		w.Add(1)
+		w.Done()
+	}(&caller)
+	caller.Wait()
+}
