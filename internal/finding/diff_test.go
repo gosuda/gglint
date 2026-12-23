@@ -546,6 +546,36 @@ func TestTwoDotRangeDropsDeletedRawOpeningComment(t *testing.T) {
 	}
 }
 
+func TestTwoDotRangeKeepsDuplicateWhenLaterBranchIsDeleted(t *testing.T) {
+	t.Chdir(t.TempDir())
+	base := "package p\n\nfunc f() {\n\tif a {\n\t\tpanic(\"ready\")\n\t}\n\tif b {\n\t\tpanic(\"TODO\")\n\t}\n}\n"
+	right := strings.Replace(base, "ready", "TODO", 1)
+	joined := "package p\n\nfunc f() {\n\tif a { panic(\"TODO\") }\n}\n"
+	if got := shortenedReplacementFindingsAtLine(t, base, right, joined, 4); len(got) != 1 {
+		t.Fatalf("lost surviving duplicate diagnostic after deleting the later branch: %v", got)
+	}
+}
+
+func TestTwoDotRangeDropsDuplicateWhenEarlierBranchIsDeleted(t *testing.T) {
+	t.Chdir(t.TempDir())
+	base := "package p\n\nfunc f() {\n\tif a {\n\t\tpanic(\"ready\")\n\t}\n\tif b {\n\t\tpanic(\"TODO\")\n\t}\n}\n"
+	right := strings.Replace(base, "ready", "TODO", 1)
+	joined := "package p\n\nfunc f() {\n\tif b { panic(\"TODO\") }\n}\n"
+	if got := shortenedReplacementFindingsAtLine(t, base, right, joined, 4); len(got) != 0 {
+		t.Fatalf("kept deleted duplicate diagnostic after deleting the earlier branch: %v", got)
+	}
+}
+
+func TestTwoDotRangeKeepsDuplicateCompactedRawOpenings(t *testing.T) {
+	t.Chdir(t.TempDir())
+	base := "package p\n\nfunc f() {\n\tif a {\n\t\tprintln(`\nTODO: first\n\t\t`)\n\t}\n\tif b {\n\t\tpanic(`\nTODO: second\n\t\t`)\n\t}\n}\n"
+	right := strings.Replace(base, "println(", "panic(", 1)
+	joined := "package p\n\nfunc f() {\n\tif a { panic(`TODO: first`) }\n\tif b { panic(`TODO: second`) }\n}\n"
+	if got := shortenedReplacementFindingsAtLine(t, base, right, joined, 4); len(got) != 1 {
+		t.Fatalf("lost compacted duplicate raw-opening diagnostic: %v", got)
+	}
+}
+
 func TestTwoDotRangeExcludesChangesAfterRightEndpoint(t *testing.T) {
 	t.Chdir(t.TempDir())
 	repo := committedRepo(t, map[string]string{"p.go": fiveLines})
