@@ -566,6 +566,26 @@ func TestTwoDotRangeDropsDuplicateWhenEarlierBranchIsDeleted(t *testing.T) {
 	}
 }
 
+func TestTwoDotRangeDoesNotUseSharedContextForDeletedDuplicate(t *testing.T) {
+	t.Chdir(t.TempDir())
+	base := "package p\n\nfunc f() {\n\tif a {\n\t\tprintln(\"start\")\n\t\tpanic(\"ready\")\n\t}\n\tif b {\n\t\tprintln(\"start\")\n\t\tpanic(\"TODO\")\n\t}\n}\n"
+	right := strings.Replace(base, "ready", "TODO", 1)
+	joined := "package p\n\nfunc f() {\n\tif b { println(\"start\"); panic(\"TODO\") }\n}\n"
+	if got := shortenedReplacementFindingsAtLine(t, base, right, joined, 4); len(got) != 0 {
+		t.Fatalf("used shared context to keep a deleted duplicate diagnostic: %v", got)
+	}
+}
+
+func TestTwoDotRangeDistinguishesCompleteRawStringsInAlignment(t *testing.T) {
+	t.Chdir(t.TempDir())
+	base := "package p\n\nfunc f() {\n\tif a {\n\t\tpanic(`TODO`)\n\t}\n\tif b {\n\t\tpanic(`ready`)\n\t}\n\tif c {\n\t\tpanic(`ready`)\n\t}\n}\n"
+	right := strings.Replace(base, "\t\tpanic(`ready`)\n\t}\n\tif c", "\t\tpanic(`TODO`)\n\t}\n\tif c", 1)
+	joined := "package p\n\nfunc f() {\n\tif b && enabled { panic(`TODO`) }\n}\n"
+	if got := shortenedReplacementFindingsAtLine(t, base, right, joined, 4); len(got) != 1 {
+		t.Fatalf("lost diagnostic because distinct raw strings aligned identically: %v", got)
+	}
+}
+
 func TestTwoDotRangeKeepsDuplicateCompactedRawOpenings(t *testing.T) {
 	t.Chdir(t.TempDir())
 	base := "package p\n\nfunc f() {\n\tif a {\n\t\tprintln(`\nTODO: first\n\t\t`)\n\t}\n\tif b {\n\t\tpanic(`\nTODO: second\n\t\t`)\n\t}\n}\n"

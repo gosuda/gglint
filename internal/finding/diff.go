@@ -271,7 +271,7 @@ func changedPaths(ctx context.Context, root, rev string) (changes, error) {
 		if err != nil {
 			return nil, err
 		}
-		return exact.mapToWorktree(ctx, worktree, newLexicalContext(root, right)), nil
+		return exact.mapToWorktree(ctx, worktree, newLexicalContext(root, right))
 	}
 	patch, err := diffPatch(ctx, root, tree)
 	if err != nil {
@@ -329,22 +329,25 @@ func (files patchFiles) changed() changes {
 	return paths
 }
 
-func (files patchFiles) mapToWorktree(ctx context.Context, worktree patchFiles, lexical *lexicalContext) changes {
+func (files patchFiles) mapToWorktree(ctx context.Context, worktree patchFiles, lexical *lexicalContext) (changes, error) {
 	paths := make(changes)
 	for name, file := range files {
 		edit, ok := worktree[name]
 		if !ok {
 			edit = findRenameDestination(worktree, name)
 		}
-		mapped := mapSelectedLines(ctx, file.hunks, edit.hunks, lexical, edit)
+		mapped, err := mapSelectedLines(ctx, file.hunks, edit.hunks, lexical, edit)
+		if err != nil {
+			return nil, err
+		}
 		if len(mapped) != 0 {
 			paths[edit.dest] = mergeHunks(mapped)
 		}
 	}
-	return paths
+	return paths, nil
 }
 
-func mapSelectedLines(ctx context.Context, selected, edits []diffHunk, lexical *lexicalContext, editFile filePatch) []hunk {
+func mapSelectedLines(ctx context.Context, selected, edits []diffHunk, lexical *lexicalContext, editFile filePatch) ([]hunk, error) {
 	set := editSet{edits: edits, lexical: lexical, file: editFile, alignments: make([]shortenedAlignment, len(edits))}
 	var mapped []hunk
 	for _, selectedHunk := range selected {
@@ -353,12 +356,18 @@ func mapSelectedLines(ctx context.Context, selected, edits []diffHunk, lexical *
 		}
 		end := selectedHunk.destStart + selectedHunk.destCount
 		for line := selectedHunk.destStart; line < end; line++ {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
 			if mappedLine, ok := mapEditedLine(ctx, line, requiredComments(selectedHunk, line), &set); ok {
 				mapped = append(mapped, mappedLine)
 			}
 		}
 	}
-	return mapped
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return mapped, nil
 }
 
 func requiredComments(selected diffHunk, line int) []string {

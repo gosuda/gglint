@@ -26,32 +26,66 @@ func alignedShortenedMatch(ctx context.Context, edit diffHunk, offset int, needl
 func contextualShortenedMatch(edit diffHunk, offset int, needle string, matches []int) (winner int, decisive bool) {
 	bestScore := 0
 	bestCount := 0
+	distinguishes := false
 	for _, match := range matches {
-		score := shortenedContextScore(edit, offset, match, needle)
+		score, distinguished := shortenedContextScore(edit, offset, match, needle)
 		if score > bestScore {
 			bestScore = score
 			bestCount = 1
 			winner = match
+			distinguishes = distinguished
 		} else if score == bestScore {
 			bestCount++
+			distinguishes = false
 		}
 	}
-	return winner, bestScore > 0 && bestCount == 1
+	return winner, bestScore > 0 && bestCount == 1 && distinguishes
 }
 
-func shortenedContextScore(edit diffHunk, sourceOffset, destOffset int, needle string) int {
-	score := 0
+func shortenedContextScore(edit diffHunk, sourceOffset, destOffset int, needle string) (score int, distinguished bool) {
 	for depth, tokens := range precedingContextTokens(edit.sourceLines, sourceOffset, needle, 2) {
 		if contextTokensNear(tokens, edit.destLines, destOffset, true, needle) {
 			score += 2 - depth
+			if distinguishingContext(edit.sourceLines, sourceOffset, needle, depth, true, tokens) {
+				distinguished = true
+			}
 		}
 	}
 	for depth, tokens := range followingContextTokens(edit.sourceLines, sourceOffset, needle, 2) {
 		if contextTokensNear(tokens, edit.destLines, destOffset, false, needle) {
 			score += 2 - depth
+			if distinguishingContext(edit.sourceLines, sourceOffset, needle, depth, false, tokens) {
+				distinguished = true
+			}
 		}
 	}
-	return score
+	return score, distinguished
+}
+
+func distinguishingContext(lines []string, offset int, needle string, depth int, before bool, tokens []string) bool {
+	for other, line := range lines {
+		if other == offset || strings.TrimSpace(line) != needle {
+			continue
+		}
+		otherTokens := contextAtDepth(lines, other, needle, depth, before)
+		if slices.Equal(tokens, otherTokens) {
+			return false
+		}
+	}
+	return true
+}
+
+func contextAtDepth(lines []string, offset int, needle string, depth int, before bool) []string {
+	var contexts [][]string
+	if before {
+		contexts = precedingContextTokens(lines, offset, needle, depth+1)
+	} else {
+		contexts = followingContextTokens(lines, offset, needle, depth+1)
+	}
+	if depth >= len(contexts) {
+		return nil
+	}
+	return contexts[depth]
 }
 
 func precedingContextTokens(lines []string, offset int, needle string, limit int) [][]string {
@@ -228,18 +262,22 @@ func flattenContentTokens(lines []string) []flatContentToken {
 	for line, text := range lines {
 		for _, token := range scanContentTokens(strings.TrimSpace(text)) {
 			if !token.comment {
-				out = append(out, flatContentToken{text: alignmentTokenText(token.text), line: line})
+				out = append(out, alignmentFlatTokens(token.text, line)...)
 			}
 		}
 	}
 	return out
 }
 
-func alignmentTokenText(text string) string {
-	if text == "`" || len(text) >= 2 && strings.HasPrefix(text, "`") && strings.HasSuffix(text, "`") {
-		return "`"
+func alignmentFlatTokens(text string, line int) []flatContentToken {
+	if len(text) >= 2 && strings.HasPrefix(text, "`") && strings.HasSuffix(text, "`") {
+		return []flatContentToken{
+			{text: "`", line: line},
+			{text: text, line: line},
+			{text: "`", line: line},
+		}
 	}
-	return text
+	return []flatContentToken{{text: text, line: line}}
 }
 
 func meaningfulTokenIndexes(tokens []flatContentToken, line int) []int {
@@ -255,7 +293,7 @@ func meaningfulTokenIndexes(tokens []flatContentToken, line int) []int {
 func hasMeaningfulToken(tokens []string) bool {
 	return slices.ContainsFunc(tokens, func(text string) bool {
 		switch text {
-		case "{", "}", "(", ")", ",", ";":
+		case "{", "}", "(", ")", ",", ";", "`":
 			return false
 		default:
 			return true

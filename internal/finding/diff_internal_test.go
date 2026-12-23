@@ -2,6 +2,7 @@ package finding
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"testing"
 	"time"
@@ -91,10 +92,24 @@ func TestAlignmentTokensNormalizeRawLiteralBoundaries(t *testing.T) {
 	t.Parallel()
 	source := flattenContentTokens([]string{"panic(`"})
 	dest := flattenContentTokens([]string{"panic(`TODO`)"})
-	if len(source) != 3 || len(dest) != 4 {
+	if len(source) != 3 || len(dest) != 6 {
 		t.Fatalf("unexpected token counts: source=%v dest=%v", source, dest)
 	}
 	if source[2].text != dest[2].text || source[2].text != "`" {
 		t.Fatalf("raw opening boundary does not match compact literal boundary: %q vs %q", source[2].text, dest[2].text)
+	}
+	if dest[3].text != "`TODO`" {
+		t.Fatalf("complete raw literal was not preserved: %v", dest)
+	}
+}
+
+func TestSelectedLineMappingReturnsCancellation(t *testing.T) {
+	t.Parallel()
+	selected := []diffHunk{{destStart: 1, destCount: 1, sourceLines: []string{`panic("ready")`}, destLines: []string{`panic("TODO")`}}}
+	edits := []diffHunk{{sourceStart: 1, sourceCount: 2, destStart: 1, destCount: 1, sourceLines: []string{`panic("TODO")`, `panic("TODO")`}, destLines: []string{`panic("TODO")`}}}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := mapSelectedLines(ctx, selected, edits, nil, filePatch{}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("mapSelectedLines error %v, want context.Canceled", err)
 	}
 }
