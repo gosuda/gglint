@@ -95,13 +95,17 @@ func TestAlignmentTokensNormalizeRawLiteralBoundaries(t *testing.T) {
 	if len(source) != 3 || len(dest) != 4 {
 		t.Fatalf("unexpected token counts: source=%v dest=%v", source, dest)
 	}
-	if !alignmentTokensMatch(source[2], dest[2]) {
+	boundaryScore := alignmentMatchScore(source[2], dest[2])
+	if boundaryScore == 0 {
 		t.Fatalf("raw opening boundary does not match compact literal boundary: %q vs %q", source[2].text, dest[2].text)
+	}
+	if exact := alignmentMatchScore(dest[2], dest[2]); exact <= boundaryScore {
+		t.Fatalf("exact raw literal score %d does not prefer boundary score %d", exact, boundaryScore)
 	}
 	if dest[2].text != "`TODO`" {
 		t.Fatalf("complete raw literal was not atomic: %v", dest)
 	}
-	if alignmentTokensMatch(flatContentToken{text: "`Z`"}, dest[2]) {
+	if alignmentMatchScore(flatContentToken{text: "`Z`"}, dest[2]) != 0 {
 		t.Fatal("distinct complete raw literals matched")
 	}
 }

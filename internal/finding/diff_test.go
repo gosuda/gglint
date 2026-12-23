@@ -711,3 +711,43 @@ func TestTwoDotRangeDoesNotUseUnrelatedRawLiteralDelimiters(t *testing.T) {
 		t.Fatalf("lost compacted panic diagnostic through unrelated raw-literal delimiters: %v", got)
 	}
 }
+
+func TestTwoDotRangeDoesNotUseLaterNestedBranchHeader(t *testing.T) {
+	t.Chdir(t.TempDir())
+	base := "package p\n\nfunc f() {\n\tif a {\n\t\tprintln(\"left\")\n\t\tprintln(\"right\")\n\t\tpanic(\"ready\")\n\t}\n\tif b {\n\t\tprintln(\"left\")\n\t\tprintln(\"right\")\n\t\tpanic(\"TODO\")\n\t\tif a { println(\"cleanup\") }\n\t}\n}\n"
+	right := strings.Replace(base, "ready", "TODO", 1)
+	joined := "package p\n\nfunc f() {\n\tif b { println(\"left\"); println(\"right\"); panic(\"TODO\"); if a { println(\"cleanup\") } }\n}\n"
+	if got := shortenedReplacementFindingsAtLine(t, base, right, joined, 4); len(got) != 0 {
+		t.Fatalf("used a later nested branch header to keep a deleted duplicate diagnostic: %v", got)
+	}
+}
+
+func TestTwoDotRangePrefersExactRawLiteralOverDeletedOpener(t *testing.T) {
+	t.Chdir(t.TempDir())
+	base := "package p\n\nfunc f() {\n\tif a {\n\t\tpanic(`TODO`)\n\t}\n\tif b {\n\t\tpanic(`ready`)\n\t}\n\tif c {\n\t\tpanic(`\nexisting\n\t\t`)\n\t}\n\tif d {\n\t\tprintln(`Z`)\n\t}\n}\n"
+	right := strings.Replace(base, "ready", "TODO", 1)
+	joined := "package p\n\nfunc f() {\n\tif b && enabled { panic(`TODO`) }\n}\n"
+	if got := shortenedReplacementFindingsAtLine(t, base, right, joined, 4); len(got) != 1 {
+		t.Fatalf("dropped the exact compact literal behind a deleted multiline opener: %v", got)
+	}
+}
+
+func TestTwoDotRangeDoesNotUseClosedNestedBranchHeader(t *testing.T) {
+	t.Chdir(t.TempDir())
+	base := "package p\n\nfunc f() {\n\tif a {\n\t\tprintln(\"left\")\n\t\tprintln(\"right\")\n\t\tpanic(\"ready\")\n\t}\n\tif b {\n\t\tprintln(\"left\")\n\t\tprintln(\"right\")\n\t\tif a { println(\"cleanup\") }\n\t\tpanic(\"TODO\")\n\t}\n}\n"
+	right := strings.Replace(base, "ready", "TODO", 1)
+	joined := "package p\n\nfunc f() {\n\tif b { println(\"left\"); println(\"right\"); if a { println(\"cleanup\") }; panic(\"TODO\") }\n}\n"
+	if got := shortenedReplacementFindingsAtLine(t, base, right, joined, 4); len(got) != 0 {
+		t.Fatalf("used an already closed nested branch header to keep a deleted duplicate diagnostic: %v", got)
+	}
+}
+
+func TestTwoDotRangeDoesNotUseClosedEmptyBranchHeader(t *testing.T) {
+	t.Chdir(t.TempDir())
+	base := "package p\n\nfunc f() {\n\tif a {\n\t\tprintln(\"left\")\n\t\tprintln(\"right\")\n\t\tpanic(\"ready\")\n\t}\n\tif b {\n\t\tprintln(\"left\")\n\t\tprintln(\"right\")\n\t\tpanic(\"TODO\")\n\t}\n}\n"
+	right := strings.Replace(base, "ready", "TODO", 1)
+	joined := "package p\n\nfunc f() {\n\tif a {}\n\tif b {\n\t\tprintln(\"left\")\n\t\tprintln(\"right\")\n\t\tpanic(\"TODO\")\n\t}\n}\n"
+	if got := shortenedReplacementFindingsAtLine(t, base, right, joined, 4); len(got) != 0 {
+		t.Fatalf("used a closed empty branch header to keep a deleted duplicate diagnostic: %v", got)
+	}
+}

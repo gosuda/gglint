@@ -20,7 +20,23 @@ func alignedShortenedMatch(ctx context.Context, edit diffHunk, offset int, needl
 	if !ok || !slices.Contains(matches, aligned) {
 		return hunk{}, true, false
 	}
+	if !compactHeaderConsistent(edit, offset, aligned, needle) {
+		return hunk{}, true, false
+	}
 	return hunk{edit.destStart + aligned, 1}, true, true
+}
+
+func compactHeaderConsistent(edit diffHunk, sourceOffset, destOffset int, needle string) bool {
+	header := enclosingBlockHeader(edit.sourceLines, sourceOffset, needle)
+	if len(header) == 0 || destOffset < 0 || destOffset >= len(edit.destLines) {
+		return true
+	}
+	candidate := nonCommentTokens(scanContentTokens(strings.TrimSpace(edit.destLines[destOffset])))
+	needleTokens := nonCommentTokens(scanContentTokens(needle))
+	if len(candidate) <= len(needleTokens) {
+		return true
+	}
+	return contextSequenceOrdered(header, candidate, needleTokens, true)
 }
 
 func contextualShortenedMatch(edit diffHunk, offset int, needle string, matches []int) (winner int, decisive bool) {
@@ -56,8 +72,8 @@ func directionalContextScore(edit diffHunk, sourceOffset, destOffset int, needle
 		contexts = followingContextTokens(edit.sourceLines, sourceOffset, needle, 2)
 	}
 	for depth, tokens := range contexts {
-		if !contextTokensNear(tokens, edit.destLines, destOffset, before, needle) {
-			continue
+		if !directionalContextTokensNear(tokens, edit.destLines, destOffset, before, needle, depth == 0) {
+			break
 		}
 		score += 2 - depth
 		if distinguishingContext(edit.sourceLines, sourceOffset, needle, depth, before, tokens) {
@@ -69,7 +85,7 @@ func directionalContextScore(edit diffHunk, sourceOffset, destOffset int, needle
 
 func blockHeaderScore(edit diffHunk, sourceOffset, destOffset int, needle string) (score int, distinguished bool) {
 	tokens := enclosingBlockHeader(edit.sourceLines, sourceOffset, needle)
-	if len(tokens) == 0 || !contextTokensNear(tokens, edit.destLines, destOffset, true, needle) {
+	if len(tokens) == 0 || !blockHeaderTokensNear(tokens, edit.destLines, destOffset, needle) {
 		return 0, false
 	}
 	return 1, distinguishingBlockHeader(edit.sourceLines, sourceOffset, needle, tokens)
@@ -118,6 +134,60 @@ func blockHeader(tokens []string) bool {
 		return slices.Contains(tokens, ":")
 	}
 	return false
+}
+
+func blockHeaderTokensNear(tokens, lines []string, offset int, needle string) bool {
+	if offset < 0 || offset >= len(lines) {
+		return false
+	}
+	candidate := nonCommentTokens(scanContentTokens(strings.TrimSpace(lines[offset])))
+	needleTokens := nonCommentTokens(scanContentTokens(needle))
+	if contextSequenceOrdered(tokens, candidate, needleTokens, true) {
+		return true
+	}
+	if !slices.Contains(tokens, "{") {
+		return contextTokensNear(tokens, lines, offset, true, needle)
+	}
+	for lineAt := offset - 1; lineAt >= 0; lineAt-- {
+		lineTokens := nonCommentTokens(scanContentTokens(strings.TrimSpace(lines[lineAt])))
+		for _, header := range tokenSubsequenceSpans(tokens, lineTokens) {
+			if openBlockAcrossLines(lines, lineAt, header, offset, needleTokens) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func openBlockAcrossLines(lines []string, headerLine int, header tokenSeqRange, needleLine int, needleTokens []string) bool {
+	depth := 0
+	for lineAt := headerLine; lineAt <= needleLine; lineAt++ {
+		tokens := nonCommentTokens(scanContentTokens(strings.TrimSpace(lines[lineAt])))
+		start, end := scanBounds(lineAt, headerLine, header, needleLine, needleTokens, tokens)
+		for _, token := range tokens[start:end] {
+			switch token {
+			case "{":
+				depth++
+			case "}":
+				depth--
+			}
+		}
+	}
+	return depth > 0
+}
+
+func scanBounds(lineAt, headerLine int, header tokenSeqRange, needleLine int, needleTokens, tokens []string) (start, end int) {
+	start = 0
+	if lineAt == headerLine {
+		start = header.start
+	}
+	end = len(tokens)
+	if lineAt == needleLine {
+		if needles := tokenSequenceSpans(needleTokens, tokens); len(needles) != 0 {
+			end = needles[0].start
+		}
+	}
+	return start, end
 }
 
 func distinguishingBlockHeader(lines []string, offset int, needle string, tokens []string) bool {
@@ -208,15 +278,56 @@ func contextLineTokens(line, needle string) []string {
 	return tokens
 }
 
+func directionalContextTokensNear(tokens, lines []string, offset int, before bool, needle string, adjacent bool) bool {
+	if !adjacent {
+		return contextTokensNear(tokens, lines, offset, before, needle)
+	}
+	if offset < 0 || offset >= len(lines) {
+		return false
+	}
+	candidate := nonCommentTokens(scanContentTokens(strings.TrimSpace(lines[offset])))
+	needleTokens := nonCommentTokens(scanContentTokens(needle))
+	if contextSequenceAdjacent(tokens, candidate, needleTokens, before) {
+		return true
+	}
+	if len(candidate) > len(needleTokens) {
+		return false
+	}
+	return contextTokensNear(tokens, lines, offset, before, needle)
+}
+
+func contextSequenceAdjacent(tokens, candidate, needleTokens []string, before bool) bool {
+	for _, contextSpan := range tokenSequenceSpans(tokens, candidate) {
+		for _, needle := range tokenSequenceSpans(needleTokens, candidate) {
+			if before && contextSpan.end <= needle.start && onlyStatementSeparators(candidate[contextSpan.end:needle.start]) {
+				return true
+			}
+			if !before && contextSpan.start >= needle.end && onlyStatementSeparators(candidate[needle.end:contextSpan.start]) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func onlyStatementSeparators(tokens []string) bool {
+	for _, token := range tokens {
+		if token != ";" {
+			return false
+		}
+	}
+	return true
+}
+
 func contextTokensNear(tokens, lines []string, offset int, before bool, needle string) bool {
 	if offset < 0 || offset >= len(lines) {
 		return false
 	}
 	candidate := nonCommentTokens(scanContentTokens(strings.TrimSpace(lines[offset])))
-	if tokenSequenceContained(tokens, candidate) {
+	needleTokens := nonCommentTokens(scanContentTokens(needle))
+	if contextSequenceOrdered(tokens, candidate, needleTokens, before) {
 		return true
 	}
-	needleTokens := nonCommentTokens(scanContentTokens(needle))
 	if len(candidate) > len(needleTokens) {
 		return false
 	}
@@ -226,6 +337,109 @@ func contextTokensNear(tokens, lines []string, offset int, before bool, needle s
 		}
 	}
 	return false
+}
+
+func contextSequenceOrdered(tokens, candidate, needleTokens []string, before bool) bool {
+	if len(tokens) == 0 || len(needleTokens) == 0 {
+		return false
+	}
+	contexts := tokenSequenceSpans(tokens, candidate)
+	if blockHeader(tokens) {
+		contexts = tokenSubsequenceSpans(tokens, candidate)
+	}
+	for _, contextSpan := range contexts {
+		for _, needle := range tokenSequenceSpans(needleTokens, candidate) {
+			if orderedContextMatch(tokens, candidate, contextSpan, needle, before) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func orderedContextMatch(tokens, candidate []string, contextSpan, needle tokenSeqRange, before bool) bool {
+	if before {
+		return contextBeforeNeedle(tokens, candidate, contextSpan, needle)
+	}
+	return contextSpan.start >= needle.end
+}
+
+func contextBeforeNeedle(tokens, candidate []string, contextSpan, needle tokenSeqRange) bool {
+	if contextSpan.end > needle.start {
+		return false
+	}
+	return !blockHeader(tokens) || !slices.Contains(tokens, "{") || openBlockContains(candidate, contextSpan, needle)
+}
+
+func tokenSubsequenceSpans(needles, haystack []string) []tokenSeqRange {
+	if len(needles) == 0 {
+		return nil
+	}
+	var out []tokenSeqRange
+	for start, token := range haystack {
+		if !tokenTextsMatch(token, needles[0]) {
+			continue
+		}
+		if end, ok := tokenSubsequenceEnd(needles, haystack, start); ok {
+			out = append(out, tokenSeqRange{start: start, end: end})
+		}
+	}
+	return out
+}
+
+func tokenSubsequenceEnd(needles, haystack []string, start int) (int, bool) {
+	at := start + 1
+	for index, needle := range needles[1:] {
+		if index == 0 {
+			if at >= len(haystack) || !tokenTextsMatch(haystack[at], needle) {
+				return 0, false
+			}
+			at++
+			continue
+		}
+		for at < len(haystack) && !tokenTextsMatch(haystack[at], needle) {
+			at++
+		}
+		if at == len(haystack) {
+			return 0, false
+		}
+		at++
+	}
+	return at, true
+}
+
+func tokenTextsMatch(source, dest string) bool {
+	return source == dest || rawBoundaryAndLiteral(source, dest) || rawBoundaryAndLiteral(dest, source)
+}
+
+func openBlockContains(tokens []string, header, needle tokenSeqRange) bool {
+	depth := 0
+	for _, token := range tokens[header.start:needle.start] {
+		switch token {
+		case "{":
+			depth++
+		case "}":
+			depth--
+		}
+	}
+	return depth > 0
+}
+
+func tokenSequenceSpans(needles, haystack []string) []tokenSeqRange {
+	if len(needles) == 0 {
+		return nil
+	}
+	var out []tokenSeqRange
+	for start := range haystack {
+		at := 0
+		for at < len(needles) && start+at < len(haystack) && tokenTextsMatch(haystack[start+at], needles[at]) {
+			at++
+		}
+		if at == len(needles) {
+			out = append(out, tokenSeqRange{start: start, end: start + at})
+		}
+	}
+	return out
 }
 
 func neighborLineIndex(offset, distance int, before bool) int {
@@ -343,11 +557,24 @@ func alignmentFlatTokens(text string, line int) []flatContentToken {
 	return []flatContentToken{{text: text, line: line}}
 }
 
-func alignmentTokensMatch(source, dest flatContentToken) bool {
+func alignmentMatchScore(source, dest flatContentToken) int {
 	if source.text == dest.text {
-		return true
+		if completeRawLiteral(source.text) {
+			return 4
+		}
+		if hasMeaningfulToken([]string{source.text}) {
+			return 3
+		}
+		return 1
 	}
-	return rawBoundaryAndLiteral(source.text, dest.text) || rawBoundaryAndLiteral(dest.text, source.text)
+	if rawBoundaryAndLiteral(source.text, dest.text) || rawBoundaryAndLiteral(dest.text, source.text) {
+		return 1
+	}
+	return 0
+}
+
+func completeRawLiteral(text string) bool {
+	return len(text) >= 2 && strings.HasPrefix(text, "`") && strings.HasSuffix(text, "`")
 }
 
 func rawBoundaryAndLiteral(boundary, literal string) bool {
@@ -414,11 +641,16 @@ func (a *tokenAlignment) align(ctx context.Context, source, dest tokenSeqRange) 
 }
 
 func (a *tokenAlignment) appendSingle(sourceAt int, dest tokenSeqRange) {
+	best := 0
+	bestAt := -1
 	for at := dest.start; at < dest.end; at++ {
-		if alignmentTokensMatch(a.source[sourceAt], a.dest[at]) {
-			a.pairs = append(a.pairs, [2]int{sourceAt, at})
-			return
+		if score := alignmentMatchScore(a.source[sourceAt], a.dest[at]); score > best {
+			best = score
+			bestAt = at
 		}
+	}
+	if bestAt >= 0 {
+		a.pairs = append(a.pairs, [2]int{sourceAt, bestAt})
 	}
 }
 
@@ -458,14 +690,11 @@ func forwardLCSLengths(ctx context.Context, source, dest []flatContentToken, sou
 			if destAt&63 == 0 && ctx.Err() != nil {
 				return nil, false
 			}
-			switch {
-			case alignmentTokensMatch(source[sourceAt], dest[destStart+destAt-1]):
-				current[destAt] = previous[destAt-1] + 1
-			case previous[destAt] >= current[destAt-1]:
-				current[destAt] = previous[destAt]
-			default:
-				current[destAt] = current[destAt-1]
+			best := max(previous[destAt], current[destAt-1])
+			if score := alignmentMatchScore(source[sourceAt], dest[destStart+destAt-1]); score > 0 {
+				best = max(best, previous[destAt-1]+score)
 			}
+			current[destAt] = best
 		}
 		previous, current = current, previous
 	}
@@ -487,14 +716,11 @@ func backwardLCSLengths(ctx context.Context, source, dest []flatContentToken, so
 			if destAt&63 == 0 && ctx.Err() != nil {
 				return nil, false
 			}
-			switch {
-			case alignmentTokensMatch(source[sourceAt], dest[destStart+destAt]):
-				current[destAt] = previous[destAt+1] + 1
-			case previous[destAt] >= current[destAt+1]:
-				current[destAt] = previous[destAt]
-			default:
-				current[destAt] = current[destAt+1]
+			best := max(previous[destAt], current[destAt+1])
+			if score := alignmentMatchScore(source[sourceAt], dest[destStart+destAt]); score > 0 {
+				best = max(best, previous[destAt+1]+score)
 			}
+			current[destAt] = best
 		}
 		previous, current = current, previous
 	}
