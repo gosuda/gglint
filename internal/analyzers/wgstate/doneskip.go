@@ -170,6 +170,11 @@ func dominatingAssignments(lit *ast.FuncLit, graph *flow.Graph, site ast.Node) [
 		}
 		return true
 	})
+	sortDominatingAssignments(graph, assignments)
+	return assignments
+}
+
+func sortDominatingAssignments(graph *flow.Graph, assignments []*ast.AssignStmt) {
 	slices.SortFunc(assignments, func(a, b *ast.AssignStmt) int {
 		if a == b {
 			return 0
@@ -188,7 +193,6 @@ func dominatingAssignments(lit *ast.FuncLit, graph *flow.Graph, site ast.Node) [
 		}
 		return 0
 	})
-	return assignments
 }
 
 func assignmentWritesKey(info *types.Info, assign *ast.AssignStmt, key flow.Key) bool {
