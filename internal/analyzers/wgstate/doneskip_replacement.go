@@ -216,32 +216,17 @@ func laterWritesStayFresh(check replacementCheck, replacementWrite *ast.AssignSt
 }
 
 func assignmentWritesFresh(check replacementCheck, assign *ast.AssignStmt) bool {
-	current, currentOK := currentReceiverIdentity(check)
-	if !currentOK {
-		return false
-	}
 	for index, lhs := range assign.Lhs {
 		written, ok := flow.KeyOf(check.info, lhs)
 		if !ok || !overlappingKey(written, check.key) {
 			continue
 		}
-		if !assignmentWritesDistinctFresh(check, assign, index, written, current) {
+		rhs, ok := projectedAssignmentRHS(check.info, assign, index, written, check.key)
+		if !ok || !directlyFreshAllocation(check.info, rhs) {
 			return false
 		}
 	}
 	return true
-}
-
-func assignmentWritesDistinctFresh(check replacementCheck, assign *ast.AssignStmt, index int, written flow.Key, current groupIdentity) bool {
-	rhs, ok := projectedAssignmentRHS(check.info, assign, index, written, check.key)
-	if !ok {
-		return false
-	}
-	identity, ok := assignedReceiverIdentity(check.info, check.files, rhs)
-	if !ok || identity.class != identityFresh {
-		return false
-	}
-	return !sameReceiverIdentity(identity, current) && provenDifferentReceiver(identity, current)
 }
 
 func receiverStillDifferentAtSpawn(check replacementCheck, current groupIdentity) bool {

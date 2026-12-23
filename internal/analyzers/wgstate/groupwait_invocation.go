@@ -2,6 +2,8 @@ package wgstate
 
 import (
 	"go/ast"
+	"go/constant"
+	"go/token"
 	"go/types"
 	"slices"
 
@@ -113,23 +115,32 @@ func writesWithin(node ast.Node, writes []ast.Node) []ast.Node {
 	return inside
 }
 
-func (s *bindingSearch) invocationMustWrite(call *ast.CallExpr, writes []ast.Node, memo map[*ast.CallExpr]*bool) bool {
+type invocationWriteProof struct {
+	mustWrite     bool
+	bypassReturns []ast.Node
+}
+
+func (s *bindingSearch) invocationMustWrite(call *ast.CallExpr, writes []ast.Node, memo map[*ast.CallExpr]*invocationWriteProof) bool {
+	return s.invocationWriteProof(call, writes, memo).mustWrite
+}
+
+func (s *bindingSearch) invocationWriteProof(call *ast.CallExpr, writes []ast.Node, memo map[*ast.CallExpr]*invocationWriteProof) *invocationWriteProof {
 	if known := memo[call]; known != nil {
-		return *known
+		return known
 	}
-	result := false
-	memo[call] = &result
+	proof := &invocationWriteProof{}
+	memo[call] = proof
 	lit := invokedLiteral(call)
 	if lit == nil || lit.Body == nil {
-		return false
+		return proof
 	}
 	inside := writesWithin(lit.Body, writes)
 	if len(inside) == 0 {
-		return false
+		return proof
 	}
 	graph := flow.NewGraph(s.pass, lit)
 	if graph == nil {
-		return false
+		return proof
 	}
 	direct := directWritesInLiteral(s.parents, inside, lit)
 	calls := directLiteralInvocations(lit)
@@ -141,8 +152,15 @@ func (s *bindingSearch) invocationMustWrite(call *ast.CallExpr, writes []ast.Nod
 			return graph.SameNode(n, nested) && s.invocationMustWrite(nested, writes, memo)
 		})
 	}
-	result = !graph.CanExitAvoiding(avoid)
-	return result
+	proof.bypassReturns = graph.ReturnsAvoiding(avoid)
+	proof.mustWrite = len(proof.bypassReturns) == 0
+	return proof
+}
+
+func invocationResultUsed(parents map[ast.Node]ast.Node, call *ast.CallExpr) bool {
+	stmt := surroundingStatement(parents, call)
+	expr, ok := stmt.(*ast.ExprStmt)
+	return !ok || expr.X != call
 }
 
 func (s *bindingSearch) interferenceProjections(graph *flow.Graph) ([]ast.Node, bool) {
@@ -150,10 +168,21 @@ func (s *bindingSearch) interferenceProjections(graph *flow.Graph) ([]ast.Node, 
 	if !ok {
 		return nil, false
 	}
-	memo := make(map[*ast.CallExpr]*bool)
+	memo := make(map[*ast.CallExpr]*invocationWriteProof)
 	for _, call := range calls {
-		if s.invocationMustWrite(call, s.interfering, memo) {
+		proof := s.invocationWriteProof(call, s.interfering, memo)
+		if proof.mustWrite {
 			nodes = append(nodes, call)
+			continue
+		}
+		if invocationResultUsed(s.parents, call) {
+			permits, connected := s.bypassCanReachLaunch(graph, call, proof)
+			if !connected {
+				return nil, false
+			}
+			if !permits {
+				nodes = append(nodes, call)
+			}
 		}
 	}
 	return nodes, true
@@ -181,18 +210,315 @@ func (s *bindingSearch) interferenceWriteNodes(graph *flow.Graph) ([]ast.Node, [
 	return nodes, calls, true
 }
 
+func conditionCallPolarity(cond ast.Expr, call *ast.CallExpr) (positive, ok bool) {
+	negative := false
+	for {
+		unary, isUnary := ast.Unparen(cond).(*ast.UnaryExpr)
+		if !isUnary || unary.Op != token.NOT {
+			break
+		}
+		negative = !negative
+		cond = unary.X
+	}
+	if ast.Unparen(cond) != ast.Expr(call) {
+		return false, false
+	}
+	return !negative, true
+}
+
+func resultValuePermittingLaunch(graph *flow.Graph, parents map[ast.Node]ast.Node, call *ast.CallExpr, site ast.Node) (value, ok bool) {
+	branch, positive, ok := controllingResultIf(parents, call)
+	if !ok {
+		return false, false
+	}
+	requiredCondition, ok := requiredConditionForLaunch(graph, branch, site)
+	if !ok {
+		return false, false
+	}
+	return requiredCondition == positive, true
+}
+
+func controllingResultIf(parents map[ast.Node]ast.Node, call *ast.CallExpr) (*ast.IfStmt, bool, bool) {
+	for cur := ast.Node(call); cur != nil; cur = parents[cur] {
+		parent := parents[cur]
+		branch, ok := parent.(*ast.IfStmt)
+		if !ok {
+			continue
+		}
+		if nodeContains(branch.Cond, cur) {
+			positive, exact := conditionCallPolarity(branch.Cond, call)
+			return branch, positive, exact
+		}
+		return nil, false, false
+	}
+	return nil, false, false
+}
+
+func requiredConditionForLaunch(graph *flow.Graph, branch *ast.IfStmt, site ast.Node) (required, ok bool) {
+	if nodeContains(branch.Body, site) {
+		return true, true
+	}
+	if nodeContains(branch.Else, site) {
+		return false, true
+	}
+	thenReaches := branchCanReach(graph, branch.Body, site)
+	elseReaches := branchCanReach(graph, branch.Else, site)
+	if !thenReaches && elseReaches {
+		return false, true
+	}
+	if thenReaches && !elseReaches {
+		return true, true
+	}
+	return false, false
+}
+
+func branchCanReach(graph *flow.Graph, node, site ast.Node) bool {
+	if node == nil {
+		return true
+	}
+	if block, ok := node.(*ast.BlockStmt); ok && len(block.List) == 0 {
+		return true
+	}
+	return graph != nil && graph.Reaches(node, site, nil)
+}
+
+func (s *bindingSearch) bypassCanReachLaunch(graph *flow.Graph, call *ast.CallExpr, proof *invocationWriteProof) (permits, connected bool) {
+	required, ok := resultValuePermittingLaunch(graph, s.parents, call, s.launchSite(graph))
+	if !ok {
+		return false, false
+	}
+	for _, node := range proof.bypassReturns {
+		value, ok := constantReturnBool(s.info, node)
+		if !ok {
+			return false, false
+		}
+		if value == required {
+			return true, true
+		}
+	}
+	return false, true
+}
+
+func (s *bindingSearch) launchSite(graph *flow.Graph) ast.Node {
+	if graph == s.outerGraph {
+		return s.outerSite
+	}
+	return s.site
+}
+
+func constantReturnBool(info *types.Info, node ast.Node) (value, ok bool) {
+	ret, isReturn := node.(*ast.ReturnStmt)
+	if !isReturn || len(ret.Results) != 1 {
+		return false, false
+	}
+	constantValue := info.Types[ret.Results[0]].Value
+	if constantValue == nil || constantValue.Kind() != constant.Bool {
+		return false, false
+	}
+	return constant.BoolVal(constantValue), true
+}
+
+func writeSetUpIterationBeforeLaunch(info *types.Info, parents map[ast.Node]ast.Node, write ast.Node, loop ast.Stmt) bool {
+	branch, thenBranch := controllingLoopIf(parents, write, loop)
+	if branch == nil {
+		return false
+	}
+	taken, ok := firstIterationBranchTaken(info, loop, branch)
+	if !ok || taken != thenBranch {
+		return false
+	}
+	block := branch.Body
+	if !thenBranch {
+		elseBlock, ok := branch.Else.(*ast.BlockStmt)
+		if !ok {
+			return false
+		}
+		block = elseBlock
+	}
+	if block == nil {
+		return false
+	}
+	return topLevelWriteFollowedByIterationExit(block, write)
+}
+
+func controllingLoopIf(parents map[ast.Node]ast.Node, write ast.Node, loop ast.Stmt) (*ast.IfStmt, bool) {
+	for cur := write; cur != nil && cur != loop; cur = parents[cur] {
+		parent := parents[cur]
+		branch, ok := parent.(*ast.IfStmt)
+		if !ok {
+			continue
+		}
+		if nodeContains(branch.Body, cur) {
+			return branch, true
+		}
+		if nodeContains(branch.Else, cur) {
+			return branch, false
+		}
+	}
+	return nil, false
+}
+
+func nodeContains(root, node ast.Node) bool {
+	return root != nil && root.Pos() <= node.Pos() && node.End() <= root.End()
+}
+
+func firstIterationBranchTaken(info *types.Info, loop ast.Stmt, branch *ast.IfStmt) (taken, ok bool) {
+	obj, start, ok := loopCounter(info, loop)
+	if !ok {
+		return false, false
+	}
+	return constantComparison(info, branch.Cond, obj, start)
+}
+
+func loopCounter(info *types.Info, loop ast.Stmt) (types.Object, int64, bool) {
+	forLoop, ok := loop.(*ast.ForStmt)
+	if !ok || forLoop.Init == nil || forLoop.Post == nil {
+		return nil, 0, false
+	}
+	obj, start, ok := loopCounterInit(info, forLoop.Init)
+	if !ok || !unitPostIncrement(info, forLoop.Post, obj) || loopCounterReassigned(info, forLoop.Body, obj) {
+		return nil, 0, false
+	}
+	return obj, start, true
+}
+
+func loopCounterInit(info *types.Info, initStmt ast.Stmt) (types.Object, int64, bool) {
+	init, ok := initStmt.(*ast.AssignStmt)
+	if !ok || len(init.Lhs) != 1 || len(init.Rhs) != 1 {
+		return nil, 0, false
+	}
+	ident, ok := ast.Unparen(init.Lhs[0]).(*ast.Ident)
+	if !ok {
+		return nil, 0, false
+	}
+	obj := info.Defs[ident]
+	if obj == nil {
+		obj = info.Uses[ident]
+	}
+	start, ok := constantInt(info, init.Rhs[0])
+	if obj == nil || !ok {
+		return nil, 0, false
+	}
+	return obj, start, true
+}
+
+func unitPostIncrement(info *types.Info, post ast.Stmt, obj types.Object) bool {
+	inc, ok := post.(*ast.IncDecStmt)
+	if !ok || inc.Tok != token.INC {
+		return false
+	}
+	ident, ok := ast.Unparen(inc.X).(*ast.Ident)
+	return ok && info.Uses[ident] == obj
+}
+
+func loopCounterReassigned(info *types.Info, body *ast.BlockStmt, obj types.Object) bool {
+	reassigned := false
+	ast.Inspect(body, func(n ast.Node) bool {
+		if reassigned {
+			return false
+		}
+		switch n := n.(type) {
+		case *ast.AssignStmt:
+			if assignmentTouches(info, n, obj) {
+				reassigned = true
+			}
+		case *ast.IncDecStmt:
+			if ident, ok := ast.Unparen(n.X).(*ast.Ident); ok && info.Uses[ident] == obj {
+				reassigned = true
+			}
+		}
+		return !reassigned
+	})
+	return reassigned
+}
+
+var comparisonOutcomes = map[token.Token][3]bool{
+	token.EQL: {false, true, false},
+	token.NEQ: {true, false, true},
+	token.LSS: {true, false, false},
+	token.LEQ: {true, true, false},
+	token.GTR: {false, false, true},
+	token.GEQ: {false, true, true},
+}
+
+func constantComparison(info *types.Info, cond ast.Expr, obj types.Object, start int64) (taken, ok bool) {
+	binary, ok := ast.Unparen(cond).(*ast.BinaryExpr)
+	if !ok {
+		return false, false
+	}
+	value, flip, ok := comparisonCounterAndConstant(info, binary, obj)
+	if !ok {
+		return false, false
+	}
+	op := binary.Op
+	if flip {
+		op = flippedComparison(op)
+	}
+	outcomes, ok := comparisonOutcomes[op]
+	if !ok {
+		return false, false
+	}
+	cmp := 1
+	if start < value {
+		cmp = 0
+	} else if start > value {
+		cmp = 2
+	}
+	return outcomes[cmp], true
+}
+
+func comparisonCounterAndConstant(info *types.Info, binary *ast.BinaryExpr, obj types.Object) (value int64, flip, ok bool) {
+	if ident, isIdent := ast.Unparen(binary.X).(*ast.Ident); isIdent && info.Uses[ident] == obj {
+		value, ok := constantInt(info, binary.Y)
+		return value, false, ok
+	}
+	if ident, isIdent := ast.Unparen(binary.Y).(*ast.Ident); isIdent && info.Uses[ident] == obj {
+		value, ok := constantInt(info, binary.X)
+		return value, true, ok
+	}
+	return 0, false, false
+}
+
+var flippedComparisons = map[token.Token]token.Token{
+	token.LSS: token.GTR,
+	token.LEQ: token.GEQ,
+	token.GTR: token.LSS,
+	token.GEQ: token.LEQ,
+}
+
+func flippedComparison(op token.Token) token.Token {
+	flipped, ok := flippedComparisons[op]
+	if !ok {
+		return op
+	}
+	return flipped
+}
+
+func topLevelWriteFollowedByIterationExit(block *ast.BlockStmt, write ast.Node) bool {
+	stmt, ok := write.(ast.Stmt)
+	if !ok {
+		return false
+	}
+	index := slices.Index(block.List, stmt)
+	if index < 0 {
+		return false
+	}
+	return slices.ContainsFunc(block.List[index+1:], func(stmt ast.Stmt) bool {
+		branch, isBranch := stmt.(*ast.BranchStmt)
+		if isBranch {
+			return branch.Tok == token.CONTINUE
+		}
+		_, isReturn := stmt.(*ast.ReturnStmt)
+		return isReturn
+	})
+}
+
 func loopWriteCanReenterLaunch(graph *flow.Graph, info *types.Info, parents map[ast.Node]ast.Node, write, site ast.Node) bool {
 	loop := enclosingLoopStmt(parents, write)
-	if loop == nil {
+	if loop == nil || loopWriteCannotReenter(graph, info, write, site, loop) {
 		return false
 	}
-	if empty, once := flow.RangeBounds(info, loop); empty || once {
-		return false
-	}
-	if graph != nil && graph.Dominates(site, write) {
-		return false
-	}
-	if !unconditionalWithinLoop(parents, write, loop) {
+	if !unconditionalWithinLoop(parents, write, loop) && !writeSetUpIterationBeforeLaunch(info, parents, write, loop) {
 		return false
 	}
 	for cur := site; cur != nil; cur = parents[cur] {
@@ -201,6 +527,13 @@ func loopWriteCanReenterLaunch(graph *flow.Graph, info *types.Info, parents map[
 		}
 	}
 	return false
+}
+
+func loopWriteCannotReenter(graph *flow.Graph, info *types.Info, write, site ast.Node, loop ast.Stmt) bool {
+	if empty, once := flow.RangeBounds(info, loop); empty || once {
+		return true
+	}
+	return graph != nil && graph.Dominates(site, write)
 }
 
 func unconditionalWithinLoop(parents map[ast.Node]ast.Node, node ast.Node, loop ast.Stmt) bool {

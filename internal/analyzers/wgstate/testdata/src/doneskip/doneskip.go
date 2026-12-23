@@ -1418,3 +1418,59 @@ func doneskipSafeConditionalSelfAssignmentAfterReplacement(keep, stop bool) {
 	}(&wg)
 	wg.Wait()
 }
+
+func doneskipReportedAliasedMultiTargetRestoresOriginal(restore, stop bool) {
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func(w *sync.WaitGroup) {
+		w = new(sync.WaitGroup)
+		slot := &w
+		if restore {
+			w, *slot = w, &wg
+		}
+		if stop {
+			return // want "skips w.Done"
+		}
+		w.Done()
+	}(&wg)
+	wg.Wait()
+}
+
+func doneskipSafeFreshAfterAmbiguousRegisteredGroup(choose, replace, stop bool) {
+	var a, b sync.WaitGroup
+	p := &a
+	if choose {
+		p = &b
+	}
+	p.Add(1)
+	p.Done()
+	p = new(sync.WaitGroup)
+	if replace {
+		p = new(sync.WaitGroup)
+	}
+	go func() {
+		if stop {
+			return
+		}
+		p.Add(1)
+		p.Done()
+	}()
+	p.Wait()
+}
+
+func doneskipSafeFreshAfterParameterGroup(p *sync.WaitGroup, choose, stop bool) {
+	p.Add(1)
+	p.Done()
+	p = new(sync.WaitGroup)
+	if choose {
+		p = new(sync.WaitGroup)
+	}
+	go func() {
+		if stop {
+			return
+		}
+		p.Add(1)
+		p.Done()
+	}()
+	p.Wait()
+}

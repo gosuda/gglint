@@ -605,3 +605,55 @@ func repeatedConditionalWriteDoesNotHideSelfWait(swap bool) error {
 	}
 	return a.Wait()
 }
+
+func guardedLiteralLaunchUsesReplacement(swap bool) error {
+	var a, b errgroup.Group
+	p := &a
+	if !func() bool {
+		if !swap {
+			return false
+		}
+		p = &b
+		return true
+	}() {
+		return nil
+	}
+	p.Go(func() error {
+		p = &a
+		return p.Wait()
+	})
+	return b.Wait()
+}
+
+func firstIterationRebindingBeforeLaterLaunch() error {
+	var a, b errgroup.Group
+	p := &a
+	for i := 0; i < 2; i++ {
+		if i == 0 {
+			p = &b
+			continue
+		}
+		p.Go(func() error {
+			p = &a
+			return p.Wait()
+		})
+	}
+	return b.Wait()
+}
+
+func guardedLiteralBypassOnLaunchingValueSelfWait(swap bool) error {
+	var a, b errgroup.Group
+	p := &a
+	if func() bool {
+		if swap {
+			p = &b
+		}
+		return true
+	}() {
+		p.Go(func() error {
+			p = &a
+			return p.Wait() // want "so it waits for itself"
+		})
+	}
+	return a.Wait()
+}

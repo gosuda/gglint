@@ -177,6 +177,9 @@ func assignmentPreservesReceiver(info *types.Info, assign *ast.AssignStmt, param
 	for i, lhs := range assign.Lhs {
 		written, ok := flow.KeyOf(info, lhs)
 		if !ok || !overlappingKey(written, parameter) {
+			if indirectAssignmentTarget(lhs) {
+				return false
+			}
 			continue
 		}
 		overlaps++
@@ -190,6 +193,18 @@ func assignmentPreservesReceiver(info *types.Info, assign *ast.AssignStmt, param
 		}
 	}
 	return overlaps == 1
+}
+
+func indirectAssignmentTarget(expr ast.Expr) bool {
+	indirect := false
+	ast.Inspect(expr, func(n ast.Node) bool {
+		switch n.(type) {
+		case *ast.StarExpr, *ast.IndexExpr:
+			indirect = true
+		}
+		return !indirect
+	})
+	return indirect
 }
 
 func (f *receiverFlow) projectedIdentity(rhs ast.Expr, written flow.Key, value groupIdentity, known bool, site ast.Node) (groupIdentity, bool) {

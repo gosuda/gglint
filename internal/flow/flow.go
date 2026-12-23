@@ -408,23 +408,38 @@ func (g *Graph) Reaches(from, to ast.Node, avoid func(ast.Node) bool) bool {
 // CanExitAvoiding reports whether control can reach a return from the
 // function entry without passing through a node that avoid accepts.
 func (g *Graph) CanExitAvoiding(avoid func(ast.Node) bool) bool {
-	if g == nil {
-		return false
-	}
-	for _, entry := range g.entryNodes() {
-		if g.reachesReturn(entry, avoid) {
-			return true
-		}
-	}
-	return false
+	return len(g.ReturnsAvoiding(avoid)) != 0
 }
 
-func (g *Graph) reachesReturn(entry ast.Node, avoid func(ast.Node) bool) bool {
-	if avoid != nil && avoid(entry) {
-		return false
+// ReturnsAvoiding returns the return nodes reachable from the function entry
+// without passing through a node that avoid accepts.
+func (g *Graph) ReturnsAvoiding(avoid func(ast.Node) bool) []ast.Node {
+	if g == nil {
+		return nil
 	}
+	var returns []ast.Node
+	for _, entry := range g.entryNodes() {
+		returns = appendReturns(returns, g.reachableReturns(entry, avoid))
+	}
+	return returns
+}
+
+func appendReturns(out, more []ast.Node) []ast.Node {
+	for _, n := range more {
+		if !slices.Contains(out, n) {
+			out = append(out, n)
+		}
+	}
+	return out
+}
+
+func (g *Graph) reachableReturns(entry ast.Node, avoid func(ast.Node) bool) []ast.Node {
+	if avoid != nil && avoid(entry) {
+		return nil
+	}
+	var returns []ast.Node
 	if _, ok := entry.(*ast.ReturnStmt); ok {
-		return true
+		return []ast.Node{entry}
 	}
 	visited := map[ast.Node]bool{}
 	stack := slices.Clone(g.next(entry))
@@ -439,11 +454,12 @@ func (g *Graph) reachesReturn(entry ast.Node, avoid func(ast.Node) bool) bool {
 			continue
 		}
 		if _, ok := n.(*ast.ReturnStmt); ok {
-			return true
+			returns = append(returns, n)
+			continue
 		}
 		stack = append(stack, g.next(n)...)
 	}
-	return false
+	return returns
 }
 
 // SameNode reports whether a and b lie in one node of g. A body lies in
