@@ -710,3 +710,122 @@ func discardedLiteralResultStillSelfWaits(swap bool) error {
 	})
 	return b.Wait()
 }
+
+func savedLiteralResultGateUsesReplacement(swap bool) error {
+	var a, b errgroup.Group
+	p := &a
+	changed := func() bool {
+		if !swap {
+			return false
+		}
+		p = &b
+		return true
+	}()
+	if !changed {
+		return nil
+	}
+	p.Go(func() error {
+		p = &a
+		return p.Wait()
+	})
+	return b.Wait()
+}
+
+func fallthroughBranchBeforeFirstIterationSetup(verbose bool) error {
+	var a, b errgroup.Group
+	p := &a
+	for i := 0; i < 2; i++ {
+		if verbose {
+			println(i)
+		}
+		if i == 0 {
+			p = &b
+			continue
+		}
+		p.Go(func() error {
+			p = &a
+			return p.Wait()
+		})
+	}
+	return b.Wait()
+}
+
+func plainBlockFirstIterationSetup() error {
+	var a, b errgroup.Group
+	p := &a
+	for i := 0; i < 2; i++ {
+		{
+			if i == 0 {
+				p = &b
+				continue
+			}
+		}
+		p.Go(func() error {
+			p = &a
+			return p.Wait()
+		})
+	}
+	return b.Wait()
+}
+
+func returningBranchBeforeFirstIterationSetup(stop bool) error {
+	var a, b errgroup.Group
+	p := &a
+	for i := 0; i < 2; i++ {
+		if stop && i == 0 {
+			return nil
+		}
+		if i == 0 {
+			p = &b
+			continue
+		}
+		p.Go(func() error {
+			p = &a
+			return p.Wait()
+		})
+	}
+	return b.Wait()
+}
+
+func nestedIterationContinueBeforeFirstIterationSetup(skipInner bool) error {
+	var a, b errgroup.Group
+	p := &a
+	for i := 0; i < 2; i++ {
+		for j := 0; j < 2; j++ {
+			if skipInner {
+				continue
+			}
+			println(j)
+		}
+		if i == 0 {
+			p = &b
+			continue
+		}
+		p.Go(func() error {
+			p = &a
+			return p.Wait()
+		})
+	}
+	return b.Wait()
+}
+
+func assignedLiteralResultGateUsesReplacement(swap bool) error {
+	var a, b errgroup.Group
+	p := &a
+	var changed bool
+	changed = func() bool {
+		if !swap {
+			return false
+		}
+		p = &b
+		return true
+	}()
+	if !changed {
+		return nil
+	}
+	p.Go(func() error {
+		p = &a
+		return p.Wait()
+	})
+	return b.Wait()
+}

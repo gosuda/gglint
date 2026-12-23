@@ -878,21 +878,25 @@ func identWrite(info *types.Info, files []*ast.File, id *ast.Ident, originals []
 }
 
 func objectReassigned(info *types.Info, files []*ast.File, obj types.Object) bool {
+	return objectReassignedExcept(info, files, obj, nil)
+}
+
+func objectReassignedExcept(info *types.Info, files []*ast.File, obj types.Object, except ast.Node) bool {
 	for _, file := range files {
-		if objectReassignedInFile(info, file, obj) {
+		if objectReassignedInFile(info, file, obj, except) {
 			return true
 		}
 	}
 	return false
 }
 
-func objectReassignedInFile(info *types.Info, file *ast.File, obj types.Object) bool {
+func objectReassignedInFile(info *types.Info, file *ast.File, obj types.Object, except ast.Node) bool {
 	reassigned := false
 	ast.Inspect(file, func(n ast.Node) bool {
 		if reassigned {
 			return false
 		}
-		if assignmentReassigns(info, n, obj) {
+		if n != except && assignmentReassigns(info, n, obj) {
 			reassigned = true
 			return false
 		}

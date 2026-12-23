@@ -157,12 +157,6 @@ func (s *bindingSearch) invocationWriteProof(call *ast.CallExpr, writes []ast.No
 	return proof
 }
 
-func invocationResultUsed(parents map[ast.Node]ast.Node, call *ast.CallExpr) bool {
-	stmt := surroundingStatement(parents, call)
-	expr, ok := stmt.(*ast.ExprStmt)
-	return !ok || expr.X != call
-}
-
 func (s *bindingSearch) interferenceProjections(graph *flow.Graph) ([]ast.Node, bool) {
 	nodes, calls, ok := s.interferenceWriteNodes(graph)
 	if !ok {
@@ -186,18 +180,200 @@ func (s *bindingSearch) invocationBlocksLaunch(graph *flow.Graph, call *ast.Call
 	if proof.mustWrite {
 		return true, false
 	}
-	if !invocationResultUsed(s.parents, call) {
+	targets, control := s.invocationResultControl(call)
+	switch control {
+	case resultUncontrolled:
 		return false, false
+	case resultUncertain:
+		return false, true
+	case resultExact:
 	}
-	branch, _, _ := controllingResultIf(s.parents, call)
-	if branch == nil {
-		return false, false
-	}
-	permits, connected := s.bypassCanReachLaunch(graph, call, proof)
+	permits, connected := s.bypassCanReachLaunch(graph, targets, proof)
 	if !connected {
 		return false, true
 	}
 	return !permits, false
+}
+
+type resultControl int
+
+const (
+	resultUncontrolled resultControl = iota
+	resultExact
+	resultUncertain
+)
+
+type resultControlTarget struct {
+	branch   *ast.IfStmt
+	positive bool
+}
+
+func (s *bindingSearch) invocationResultControl(call *ast.CallExpr) ([]resultControlTarget, resultControl) {
+	branch, positive, exact := controllingResultIf(s.parents, call)
+	if branch != nil {
+		if exact {
+			return []resultControlTarget{{branch: branch, positive: positive}}, resultExact
+		}
+		return nil, resultUncertain
+	}
+	obj, discarded, ok := invocationResultBinding(s.info, s.parents, call)
+	if !ok {
+		return nil, resultUncertain
+	}
+	if discarded {
+		return nil, resultUncontrolled
+	}
+	return s.savedResultControl(call, obj)
+}
+
+func invocationResultBinding(info *types.Info, parents map[ast.Node]ast.Node, call *ast.CallExpr) (types.Object, bool, bool) {
+	stmt := surroundingStatement(parents, call)
+	switch stmt := stmt.(type) {
+	case *ast.ExprStmt:
+		if ast.Unparen(stmt.X) == ast.Expr(call) {
+			return nil, true, true
+		}
+	case *ast.AssignStmt:
+		return assignmentResultBinding(info, stmt, call)
+	case *ast.ValueSpec:
+		return valueSpecResultBinding(info, stmt, call)
+	case *ast.GenDecl:
+		return genDeclResultBinding(info, stmt, call)
+	}
+	return nil, false, false
+}
+
+func genDeclResultBinding(info *types.Info, decl *ast.GenDecl, call *ast.CallExpr) (types.Object, bool, bool) {
+	for _, spec := range decl.Specs {
+		values, ok := spec.(*ast.ValueSpec)
+		if !ok {
+			continue
+		}
+		obj, discarded, found := valueSpecResultBinding(info, values, call)
+		if found {
+			return obj, discarded, true
+		}
+	}
+	return nil, false, false
+}
+
+func assignmentResultBinding(info *types.Info, stmt *ast.AssignStmt, call *ast.CallExpr) (types.Object, bool, bool) {
+	if len(stmt.Lhs) != len(stmt.Rhs) {
+		return nil, false, false
+	}
+	for index, rhs := range stmt.Rhs {
+		if ast.Unparen(rhs) != ast.Expr(call) {
+			continue
+		}
+		return resultTargetBinding(info, stmt.Lhs[index])
+	}
+	return nil, false, false
+}
+
+func valueSpecResultBinding(info *types.Info, stmt *ast.ValueSpec, call *ast.CallExpr) (types.Object, bool, bool) {
+	if len(stmt.Names) != len(stmt.Values) {
+		return nil, false, false
+	}
+	for index, rhs := range stmt.Values {
+		if ast.Unparen(rhs) == ast.Expr(call) {
+			return resultTargetBinding(info, stmt.Names[index])
+		}
+	}
+	return nil, false, false
+}
+
+func resultTargetBinding(info *types.Info, target ast.Expr) (types.Object, bool, bool) {
+	id, ok := ast.Unparen(target).(*ast.Ident)
+	if !ok {
+		return nil, false, false
+	}
+	if id.Name == "_" {
+		return nil, true, true
+	}
+	obj := info.Uses[id]
+	if obj == nil {
+		obj = info.Defs[id]
+	}
+	if obj == nil {
+		return nil, false, false
+	}
+	return obj, false, true
+}
+
+func (s *bindingSearch) savedResultControl(call *ast.CallExpr, obj types.Object) ([]resultControlTarget, resultControl) {
+	var binding *ast.AssignStmt
+	if assign, ok := surroundingStatement(s.parents, call).(*ast.AssignStmt); ok {
+		binding = assign
+	}
+	if objectReassignedExcept(s.info, s.pass.Files, obj, binding) {
+		return nil, resultUncertain
+	}
+	owner := enclosingFunction(s.parents, call)
+	if owner == nil {
+		return nil, resultUncertain
+	}
+	uses := objectUses(s.info, owner, obj)
+	if len(uses) == 0 {
+		return nil, resultUncontrolled
+	}
+	var targets []resultControlTarget
+	for _, use := range uses {
+		branch, positive, control := s.resultUseControl(use, obj)
+		if control == resultExact {
+			targets = append(targets, resultControlTarget{branch: branch, positive: positive})
+		}
+	}
+	if len(targets) == 0 {
+		return nil, resultUncertain
+	}
+	return targets, resultExact
+}
+
+func objectUses(info *types.Info, owner ast.Node, obj types.Object) []*ast.Ident {
+	var uses []*ast.Ident
+	ast.Inspect(owner, func(n ast.Node) bool {
+		id, ok := n.(*ast.Ident)
+		if ok && info.Uses[id] == obj {
+			uses = append(uses, id)
+		}
+		return true
+	})
+	return uses
+}
+
+func (s *bindingSearch) resultUseControl(use *ast.Ident, obj types.Object) (*ast.IfStmt, bool, resultControl) {
+	for cur := ast.Node(use); cur != nil; cur = s.parents[cur] {
+		branch, ok := s.parents[cur].(*ast.IfStmt)
+		if !ok {
+			continue
+		}
+		if !nodeContains(branch.Cond, cur) {
+			return nil, false, resultUncertain
+		}
+		positive, exact := conditionObjectPolarity(branch.Cond, s.info, obj)
+		if !exact {
+			return nil, false, resultUncertain
+		}
+		return branch, positive, resultExact
+	}
+	return nil, false, resultUncertain
+}
+
+func conditionObjectPolarity(cond ast.Expr, info *types.Info, obj types.Object) (positive, ok bool) {
+	negative := false
+	for {
+		unary, isUnary := ast.Unparen(cond).(*ast.UnaryExpr)
+		if !isUnary || unary.Op != token.NOT {
+			break
+		}
+		negative = !negative
+		cond = unary.X
+	}
+	id, isIdent := ast.Unparen(cond).(*ast.Ident)
+	if !isIdent || info.Uses[id] != obj {
+		return false, false
+	}
+	return !negative, true
 }
 
 func (s *bindingSearch) interferenceWriteNodes(graph *flow.Graph) ([]ast.Node, []*ast.CallExpr, bool) {
@@ -238,11 +414,7 @@ func conditionCallPolarity(cond ast.Expr, call *ast.CallExpr) (positive, ok bool
 	return !negative, true
 }
 
-func resultValuePermittingLaunch(graph *flow.Graph, parents map[ast.Node]ast.Node, call *ast.CallExpr, site ast.Node) (value, ok bool) {
-	branch, positive, ok := controllingResultIf(parents, call)
-	if !ok {
-		return false, false
-	}
+func resultValuePermittingLaunch(graph *flow.Graph, branch *ast.IfStmt, positive bool, site ast.Node) (value, ok bool) {
 	requiredCondition, ok := requiredConditionForLaunch(graph, branch, site)
 	if !ok {
 		return false, false
@@ -294,21 +466,36 @@ func branchCanReach(graph *flow.Graph, node, site ast.Node) bool {
 	return graph != nil && graph.Reaches(node, site, nil)
 }
 
-func (s *bindingSearch) bypassCanReachLaunch(graph *flow.Graph, call *ast.CallExpr, proof *invocationWriteProof) (permits, connected bool) {
-	required, ok := resultValuePermittingLaunch(graph, s.parents, call, s.launchSite(graph))
-	if !ok {
-		return false, false
-	}
+func (s *bindingSearch) bypassCanReachLaunch(graph *flow.Graph, targets []resultControlTarget, proof *invocationWriteProof) (permits, connected bool) {
 	for _, node := range proof.bypassReturns {
 		value, ok := constantReturnBool(s.info, node)
 		if !ok {
 			return false, false
 		}
-		if value == required {
+		excluded, guards := s.returnExcludedByGuards(graph, targets, value)
+		if !guards {
+			return false, false
+		}
+		connected = true
+		if !excluded {
 			return true, true
 		}
 	}
-	return false, true
+	return false, connected
+}
+
+func (s *bindingSearch) returnExcludedByGuards(graph *flow.Graph, targets []resultControlTarget, value bool) (excluded, connected bool) {
+	for _, target := range targets {
+		required, ok := resultValuePermittingLaunch(graph, target.branch, target.positive, s.launchSite(graph))
+		if !ok {
+			continue
+		}
+		connected = true
+		if value != required {
+			return true, true
+		}
+	}
+	return false, connected
 }
 
 func (s *bindingSearch) launchSite(graph *flow.Graph) ast.Node {
@@ -332,7 +519,7 @@ func constantReturnBool(info *types.Info, node ast.Node) (value, ok bool) {
 
 func writeSetUpIterationBeforeLaunch(info *types.Info, parents map[ast.Node]ast.Node, write ast.Node, loop ast.Stmt) bool {
 	branch, thenBranch := controllingLoopIf(parents, write, loop)
-	if branch == nil || !setupBranchIsLoopEntryGuard(loop, branch) {
+	if branch == nil || !setupBranchIsLoopEntryGuard(parents, loop, branch) {
 		return false
 	}
 	taken, ok := firstIterationBranchTaken(info, loop, branch)
@@ -353,18 +540,89 @@ func writeSetUpIterationBeforeLaunch(info *types.Info, parents map[ast.Node]ast.
 	return topLevelWriteFollowedByIterationExit(block, write)
 }
 
-func setupBranchIsLoopEntryGuard(loop ast.Stmt, branch *ast.IfStmt) bool {
+func setupBranchIsLoopEntryGuard(parents map[ast.Node]ast.Node, loop ast.Stmt, branch *ast.IfStmt) bool {
 	forLoop, ok := loop.(*ast.ForStmt)
 	if !ok || forLoop.Body == nil {
 		return false
 	}
-	index := slices.Index(forLoop.Body.List, ast.Stmt(branch))
+	for cur := ast.Node(branch); cur != nil; {
+		block, ok := parents[cur].(*ast.BlockStmt)
+		if !ok {
+			return false
+		}
+		stmt, ok := cur.(ast.Stmt)
+		if !ok || !setupReachedAfterBlockPrefix(parents, block, stmt, loop) {
+			return false
+		}
+		if block == forLoop.Body {
+			return true
+		}
+		cur = block
+	}
+	return false
+}
+
+func setupReachedAfterBlockPrefix(parents map[ast.Node]ast.Node, block *ast.BlockStmt, stmt, loop ast.Stmt) bool {
+	index := slices.Index(block.List, stmt)
 	if index < 0 {
 		return false
 	}
-	return !slices.ContainsFunc(forLoop.Body.List[:index], func(stmt ast.Stmt) bool {
-		return controlBoundary(stmt) || containsControlExit(stmt)
+	return !slices.ContainsFunc(block.List[:index], func(stmt ast.Stmt) bool {
+		return statementCanSkipIteration(parents, stmt, loop)
 	})
+}
+
+func statementCanSkipIteration(parents map[ast.Node]ast.Node, stmt, loop ast.Stmt) bool {
+	skips := false
+	ast.Inspect(stmt, func(n ast.Node) bool {
+		if skips {
+			return false
+		}
+		if _, nested := n.(*ast.FuncLit); nested && n != stmt {
+			return false
+		}
+		branch, ok := n.(*ast.BranchStmt)
+		if ok && branchCanSkipIteration(parents, branch, loop) {
+			skips = true
+		}
+		return !skips
+	})
+	return skips
+}
+
+func branchCanSkipIteration(parents map[ast.Node]ast.Node, branch *ast.BranchStmt, loop ast.Stmt) bool {
+	if branch.Tok == token.CONTINUE {
+		if branch.Label == nil {
+			return nearestLoop(parents, branch) == loop
+		}
+		return labeledContinueTargets(parents, branch, loop)
+	}
+	if branch.Tok == token.BREAK {
+		return branch.Label != nil
+	}
+	return branch.Tok == token.GOTO
+}
+
+func nearestLoop(parents map[ast.Node]ast.Node, node ast.Node) ast.Stmt {
+	for cur := parents[node]; cur != nil; cur = parents[cur] {
+		switch stmt := cur.(type) {
+		case *ast.ForStmt:
+			return stmt
+		case *ast.RangeStmt:
+			return stmt
+		}
+	}
+	return nil
+}
+
+func labeledContinueTargets(parents map[ast.Node]ast.Node, branch *ast.BranchStmt, loop ast.Stmt) bool {
+	for cur := parents[branch]; cur != nil; cur = parents[cur] {
+		labeled, ok := cur.(*ast.LabeledStmt)
+		if ok && labeled.Label.Name == branch.Label.Name {
+			return labeled.Stmt == loop
+		}
+	}
+	return false
 }
 
 func controllingLoopIf(parents map[ast.Node]ast.Node, write ast.Node, loop ast.Stmt) (*ast.IfStmt, bool) {
