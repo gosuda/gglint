@@ -69,6 +69,9 @@ func assignmentProvesDifferentReceiver(check replacementCheck, assign *ast.Assig
 	if replacement.class == identityFresh && freshReplacementProven(check, replacement, assign) {
 		return true
 	}
+	if replacement.class == identityOpaque {
+		return false
+	}
 	current, ok := currentReceiverIdentity(check)
 	if !ok || current.class == identityOpaque {
 		return false

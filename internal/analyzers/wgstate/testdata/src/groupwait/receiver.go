@@ -446,3 +446,17 @@ func nestedCapturedLoopBackedgeRebinding() error {
 	}
 	return a.Wait()
 }
+
+func nestedCapturedPostLaunchWritePreservesWarning() error {
+	var a, b errgroup.Group
+	p := &a
+	func() {
+		p.Go(func() error {
+			p = &a
+			return p.Wait() // want "so it waits for itself"
+		})
+	}()
+	_ = a.Wait()
+	p = &b
+	return nil
+}

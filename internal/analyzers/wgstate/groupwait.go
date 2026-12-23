@@ -370,7 +370,7 @@ func (s *bindingSearch) collect(stmt ast.Stmt, lhs, rhs []ast.Expr) {
 		return
 	}
 	if !s.reachesLaunch(stmt) {
-		if s.outsideGraph(stmt) {
+		if s.outsideGraph(stmt) && s.outerGraph == nil {
 			s.recordUnknown(stmt.Pos())
 		}
 		return
@@ -403,7 +403,9 @@ func (s *bindingSearch) recordUnboundOverlap(stmt ast.Stmt, lhs []ast.Expr) {
 		return
 	}
 	if s.outsideGraph(stmt) {
-		s.recordUnknown(stmt.Pos())
+		if s.outerGraph == nil || s.reachesLaunch(stmt) {
+			s.recordUnknown(stmt.Pos())
+		}
 		return
 	}
 	if s.reachesLaunch(stmt) {

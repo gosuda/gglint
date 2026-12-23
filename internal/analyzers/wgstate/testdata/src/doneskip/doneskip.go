@@ -1072,3 +1072,33 @@ func doneskipSafeZeroValueCompletedReplacement(stop bool) {
 	}(&wg)
 	wg.Wait()
 }
+
+func doneskipReportedParameterAliasSameGroup(stop bool) {
+	var wg sync.WaitGroup
+	launch := func(other *sync.WaitGroup) {
+		wg.Add(1)
+		go func(w *sync.WaitGroup) {
+			w = other
+			if stop {
+				return // want "skips w.Done"
+			}
+			w.Done()
+		}(&wg)
+		wg.Wait()
+	}
+	launch(&wg)
+}
+
+func doneskipReportedRestoredOriginalGroup(stop bool) {
+	var wg, other sync.WaitGroup
+	wg.Add(1)
+	go func(w *sync.WaitGroup) {
+		w = &other
+		w = &wg
+		if stop {
+			return // want "skips w.Done"
+		}
+		w.Done()
+	}(&wg)
+	wg.Wait()
+}

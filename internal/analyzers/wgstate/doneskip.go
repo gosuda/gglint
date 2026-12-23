@@ -149,25 +149,28 @@ func receiverFieldType(current types.Type, name string) (types.Type, bool) {
 }
 
 func callbackReplacesKey(info *types.Info, files []*ast.File, lit *ast.FuncLit, graph *flow.Graph, done doneCall, actual flow.Key) bool {
-	replaced := false
+	var closest *ast.AssignStmt
 	ast.Inspect(lit.Body, func(n ast.Node) bool {
-		if replaced {
-			return false
-		}
 		if _, nested := n.(*ast.FuncLit); nested {
 			return false
 		}
 		assign, ok := n.(*ast.AssignStmt)
-		if !ok {
+		if !ok || !graph.Dominates(assign, done.node) || !assignmentWritesKey(info, assign, done.key) {
 			return true
 		}
-		if assignmentProvenReplacement(info, files, assign, done.key, actual) && graph.Dominates(assign, done.node) {
-			replaced = true
-			return false
+		if closest == nil || graph.Dominates(closest, assign) {
+			closest = assign
 		}
 		return true
 	})
-	return replaced
+	return closest != nil && assignmentProvenReplacement(info, files, closest, done.key, actual)
+}
+
+func assignmentWritesKey(info *types.Info, assign *ast.AssignStmt, key flow.Key) bool {
+	return slices.ContainsFunc(assign.Lhs, func(lhs ast.Expr) bool {
+		written, ok := flow.KeyOf(info, lhs)
+		return ok && overlappingKey(written, key)
+	})
 }
 
 func assignmentProvenReplacement(info *types.Info, files []*ast.File, assign *ast.AssignStmt, parameter, actual flow.Key) bool {
@@ -200,8 +203,11 @@ func rhsProvenReplacement(info *types.Info, files []*ast.File, rhs ast.Expr, par
 	if replacement.class == identityFresh {
 		return true
 	}
+	if replacement.class == identityOpaque {
+		return false
+	}
 	current, ok := definedReceiverIdentity(info, files, actual)
-	return ok && replacement.key != current.key
+	return ok && current.class != identityOpaque && replacement.key != current.key
 }
 
 func overlappingKey(a, b flow.Key) bool {
