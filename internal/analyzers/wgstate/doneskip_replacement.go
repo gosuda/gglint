@@ -63,7 +63,7 @@ func assignmentProvesDifferentReceiver(check replacementCheck, assign *ast.Assig
 	if !ok {
 		return false
 	}
-	if replacement.class == identityFresh {
+	if replacement.class == identityFresh && replacement.key.Root == nil {
 		return true
 	}
 	current, ok := currentReceiverIdentity(check)
@@ -137,13 +137,7 @@ func currentReceiverIdentity(check replacementCheck) (groupIdentity, bool) {
 	if bound != nil {
 		return resolveBoundIdentity(check.info, check.files, check.key, bound, 0)
 	}
-	bound, uncertain = searchBinding(check.info, check.files, check.graph, check.key.Root, check.add)
-	if uncertain {
-		return groupIdentity{}, false
-	}
-	if bound == nil {
-		bound = definingValue(check.info, check.files, check.key.Root)
-	}
+	bound = definingValue(check.info, check.files, check.key.Root)
 	if bound == nil {
 		return groupIdentity{}, false
 	}

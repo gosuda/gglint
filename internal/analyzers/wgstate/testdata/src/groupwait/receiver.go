@@ -274,3 +274,29 @@ func repeatedTryGoDifferentCallbackReceiver() error {
 	}
 	return a.Wait()
 }
+
+func repeatedTryGoResetBeforeLaunch() error {
+	var a, b errgroup.Group
+	p := &a
+	for i := 0; i < 2; i++ {
+		p = &a
+		p, _ = &b, p.TryGo(func() error {
+			p = &b
+			return p.Wait()
+		})
+	}
+	return a.Wait()
+}
+
+func repeatedTryGoResetAfterLaunch() error {
+	var a, b errgroup.Group
+	p := &a
+	for i := 0; i < 2; i++ {
+		p, _ = &b, p.TryGo(func() error {
+			p = &b
+			return p.Wait()
+		})
+		p = &a
+	}
+	return a.Wait()
+}

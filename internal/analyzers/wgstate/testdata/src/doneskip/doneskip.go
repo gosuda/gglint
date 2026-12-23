@@ -892,3 +892,33 @@ func doneskipSilentWholeHolderReplacement(stop bool) {
 		local.wg.Done()
 	}(holder)
 }
+
+func doneskipReportedReusedNewHolder(stop bool) {
+	shared := new(sync.WaitGroup)
+	holder := doneHold{wg: shared}
+	holder.wg.Add(1)
+	holder = doneHold{wg: shared}
+	go func() {
+		if stop {
+			return // want "skips holder.wg.Done"
+		}
+		holder.wg.Done()
+	}()
+	shared.Wait()
+}
+
+func doneskipReportedWholeHolderNewestBinding(stop bool) {
+	var a, b sync.WaitGroup
+	var holder doneHold
+	holder.wg = &a
+	holder = doneHold{wg: &b}
+	holder.wg.Add(1)
+	holder.wg = &b
+	go func() {
+		if stop {
+			return // want "skips holder.wg.Done"
+		}
+		holder.wg.Done()
+	}()
+	b.Wait()
+}

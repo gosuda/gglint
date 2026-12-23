@@ -120,7 +120,7 @@ func groupWaitSites(info *types.Info, files []*ast.File, lit *ast.FuncLit, k flo
 func originalGroupKeys(pass *analysis.Pass, fn ast.Node, key flow.Key, site ast.Node) []flow.Key {
 	original := originalGroupKey(pass, fn, key, site)
 	originals := []flow.Key{original}
-	for _, rhs := range repeatedLaunchWrites(pass.TypesInfo, fn, key, site) {
+	for _, rhs := range repeatedLaunchWrites(pass, fn, key, site) {
 		if pointee, ok := boundObject(pass.TypesInfo, pass.Files, rhs); ok && !hasGroupKey(originals, pointee) {
 			originals = append(originals, pointee)
 		}
@@ -148,16 +148,17 @@ func originalGroupKey(pass *analysis.Pass, fn ast.Node, key flow.Key, site ast.N
 	return key
 }
 
-func repeatedLaunchWrites(info *types.Info, fn ast.Node, key flow.Key, site ast.Node) []ast.Expr {
+func repeatedLaunchWrites(pass *analysis.Pass, fn ast.Node, key flow.Key, site ast.Node) []ast.Expr {
 	if key.Path != "" {
 		return nil
 	}
+	info := pass.TypesInfo
 	outer, inner := flow.RepeatedLoops(info, flow.Loops(fn), site, key.Root)
 	loop := outer
 	if loop.Body == nil {
 		loop = inner
 	}
-	if loop.Body == nil {
+	if loop.Body == nil || overwritesBeforeLaunch(pass, fn, loop, key, site) {
 		return nil
 	}
 	var out []ast.Expr
@@ -175,6 +176,45 @@ func repeatedLaunchWrites(info *types.Info, fn ast.Node, key flow.Key, site ast.
 		return true
 	})
 	return out
+}
+
+// overwritesBeforeLaunch reports whether every trip back to site crosses a
+// receiver write outside the launching assignment itself.
+func overwritesBeforeLaunch(pass *analysis.Pass, fn ast.Node, loop flow.Loop, key flow.Key, site ast.Node) bool {
+	graph := flow.NewGraph(pass, fn)
+	var writes []ast.Node
+	ast.Inspect(loop.Body, func(n ast.Node) bool {
+		if _, nested := n.(*ast.FuncLit); nested {
+			return false
+		}
+		assign, ok := n.(*ast.AssignStmt)
+		if ok && !expressionsContain(assign.Rhs, site) && assignmentWritesExactKey(pass.TypesInfo, assign, key) {
+			writes = append(writes, assign)
+		}
+		return true
+	})
+	if len(writes) == 0 {
+		return false
+	}
+	avoid := func(n ast.Node) bool {
+		for _, write := range writes {
+			if graph.SameNode(n, write) {
+				return true
+			}
+		}
+		return false
+	}
+	return !graph.Reaches(site, site, avoid)
+}
+
+func assignmentWritesExactKey(info *types.Info, assign *ast.AssignStmt, key flow.Key) bool {
+	for _, target := range assign.Lhs {
+		written, ok := assignmentKeyOf(info, target)
+		if ok && written == key {
+			return true
+		}
+	}
+	return false
 }
 
 func hasGroupKey(keys []flow.Key, key flow.Key) bool {
@@ -253,6 +293,9 @@ func (s *bindingSearch) collect(stmt ast.Stmt, lhs, rhs []ast.Expr) {
 	}
 	value := boundKeyRHS(s.info, lhs, rhs, s.key)
 	if value == nil {
+		if assignmentOverlapsKey(s.info, lhs, s.key) {
+			s.recordUnknown(stmt.Pos())
+		}
 		return
 	}
 	b := bindingValue{stmt: stmt, rhs: value, pos: stmt.Pos()}
@@ -261,10 +304,14 @@ func (s *bindingSearch) collect(stmt ast.Stmt, lhs, rhs []ast.Expr) {
 		return
 	}
 	if s.best == nil || b.pos > s.best.pos {
-		s.uncertain = true
-		if b.pos > s.uncertainPos {
-			s.uncertainPos = b.pos
-		}
+		s.recordUnknown(b.pos)
+	}
+}
+
+func (s *bindingSearch) recordUnknown(pos token.Pos) {
+	s.uncertain = true
+	if pos > s.uncertainPos {
+		s.uncertainPos = pos
 	}
 }
 
@@ -319,16 +366,46 @@ func boundKeyRHS(info *types.Info, lhs, rhs []ast.Expr, key flow.Key) ast.Expr {
 		return nil
 	}
 	for i, target := range lhs {
-		if key.Path == "" {
-			if id, ok := ast.Unparen(target).(*ast.Ident); ok && (info.Defs[id] == key.Root || info.Uses[id] == key.Root) {
-				return rhs[i]
-			}
+		written, ok := assignmentKeyOf(info, target)
+		if !ok {
+			continue
 		}
-		if written, ok := flow.KeyOf(info, target); ok && written == key {
-			return rhs[i]
+		if value, ok := projectedReceiverValue(rhs[i], written, key); ok {
+			return value
 		}
 	}
 	return nil
+}
+
+func assignmentKeyOf(info *types.Info, target ast.Expr) (flow.Key, bool) {
+	if id, ok := ast.Unparen(target).(*ast.Ident); ok {
+		if v, ok := info.Defs[id].(*types.Var); ok {
+			return flow.Key{Root: v}, true
+		}
+	}
+	return flow.KeyOf(info, target)
+}
+
+func projectedReceiverValue(rhs ast.Expr, written, receiver flow.Key) (ast.Expr, bool) {
+	path, ok := receiverProjection(written, receiver)
+	if !ok {
+		return nil, false
+	}
+	if len(path) == 0 {
+		return rhs, true
+	}
+	value := compositePathValue(rhs, path)
+	return value, value != nil
+}
+
+func assignmentOverlapsKey(info *types.Info, lhs []ast.Expr, key flow.Key) bool {
+	for _, target := range lhs {
+		written, ok := assignmentKeyOf(info, target)
+		if ok && overlappingKey(written, key) {
+			return true
+		}
+	}
+	return false
 }
 
 func parentMap(file *ast.File) map[ast.Node]ast.Node {
