@@ -180,6 +180,15 @@ func TestPositionedTokensAndControlBlocksUsePhysicalLines(t *testing.T) {
 	}
 }
 
+func TestTokenSubsequenceCompletesTwoTokenHeader(t *testing.T) {
+	t.Parallel()
+	haystack := nonCommentTokens(scanContentTokens("for { panic(\"TODO\") }"))
+	spans := tokenSubsequenceSpans([]string{"for", "{"}, haystack)
+	if len(spans) != 1 || spans[0] != (tokenSeqRange{start: 0, end: 2}) {
+		t.Fatalf("two-token header spans = %#v", spans)
+	}
+}
+
 func TestTokenSubsequenceBoundsFailedSearch(t *testing.T) {
 	t.Parallel()
 	needles := make([]string, 30)

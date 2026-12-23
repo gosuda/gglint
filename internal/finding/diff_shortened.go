@@ -490,44 +490,47 @@ func contextBeforeNeedle(tokens, candidate []string, contextSpan, needle tokenSe
 }
 
 func tokenSubsequenceSpans(needles, haystack []string) []tokenSeqRange {
-	if len(needles) == 0 {
+	var out []tokenSeqRange
+	for start := range haystack {
+		for _, span := range tokenSubsequenceAt(needles, haystack, start) {
+			out = append(out, span)
+			if len(out) == 64 {
+				return out
+			}
+		}
+	}
+	return out
+}
+
+func tokenSubsequenceAt(needles, haystack []string, start int) []tokenSeqRange {
+	if len(needles) == 0 || !tokenTextsMatch(haystack[start], needles[0]) {
 		return nil
 	}
+	if len(needles) == 1 {
+		return []tokenSeqRange{{start: start, end: start + 1}}
+	}
+	if start+1 >= len(haystack) || !tokenTextsMatch(haystack[start+1], needles[1]) {
+		return nil
+	}
+	if len(needles) == 2 {
+		return []tokenSeqRange{{start: start, end: start + 2}}
+	}
+	tokenAt := start + 2
+	for needleAt := 2; needleAt < len(needles)-1; needleAt++ {
+		at := matchingTokenAt(haystack, tokenAt, needles[needleAt])
+		if at < 0 {
+			return nil
+		}
+		tokenAt = at + 1
+	}
+	return tokenSubsequenceEnds(needles[len(needles)-1], haystack, start, tokenAt)
+}
+
+func tokenSubsequenceEnds(needle string, haystack []string, start, tokenAt int) []tokenSeqRange {
 	var out []tokenSeqRange
-	for start, token := range haystack {
-		if !tokenTextsMatch(token, needles[0]) {
-			continue
-		}
-		if len(needles) == 1 {
-			out = append(out, tokenSeqRange{start: start, end: start + 1})
-		} else {
-			if start+1 >= len(haystack) || !tokenTextsMatch(haystack[start+1], needles[1]) {
-				continue
-			}
-			tokenAt := start + 2
-			matched := true
-			for needleAt := 2; needleAt < len(needles)-1; needleAt++ {
-				at := matchingTokenAt(haystack, tokenAt, needles[needleAt])
-				if at < 0 {
-					matched = false
-					break
-				}
-				tokenAt = at + 1
-			}
-			if !matched {
-				continue
-			}
-			for at := tokenAt; at < len(haystack); at++ {
-				if tokenTextsMatch(haystack[at], needles[len(needles)-1]) {
-					out = append(out, tokenSeqRange{start: start, end: at + 1})
-					if len(out) == 64 {
-						return out
-					}
-				}
-			}
-		}
-		if len(out) == 64 {
-			return out
+	for at := tokenAt; at < len(haystack); at++ {
+		if tokenTextsMatch(haystack[at], needle) {
+			out = append(out, tokenSeqRange{start: start, end: at + 1})
 		}
 	}
 	return out
