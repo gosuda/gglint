@@ -351,3 +351,38 @@ func repeatedTryGoFreshResetBeforeLaunch() error {
 	}
 	return a.Wait()
 }
+
+func deferredTupleWriteDoesNotHideSelfWait(groups map[string]*errgroup.Group) error {
+	var a errgroup.Group
+	p := &a
+	defer func() { p, _ = groups["spare"] }()
+	p.Go(func() error {
+		p = &a
+		return p.Wait() // want "so it waits for itself"
+	})
+	return a.Wait()
+}
+
+func returningBranchWriteDoesNotHideSelfWait(skip bool) error {
+	var a, b errgroup.Group
+	p := &a
+	if skip {
+		p = &b
+		return nil
+	}
+	p.Go(func() error {
+		p = &a
+		return p.Wait() // want "so it waits for itself"
+	})
+	return a.Wait()
+}
+
+func fieldInitialValueSelfWait() error {
+	var g errgroup.Group
+	s := struct{ first *errgroup.Group }{&g}
+	s.first.Go(func() error {
+		s.first = &g
+		return s.first.Wait() // want "so it waits for itself"
+	})
+	return g.Wait()
+}

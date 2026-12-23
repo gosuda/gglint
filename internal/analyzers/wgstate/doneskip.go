@@ -65,11 +65,11 @@ type setupEvidence struct {
 func doneSetup(pass *analysis.Pass, fn, site ast.Node, lit *ast.FuncLit, graph *flow.Graph, d doneCall) setupEvidence {
 	setupKey := d.key
 	if callbackParameter(pass.TypesInfo, lit, d.key.Root) {
-		if callbackReplacesKey(pass.TypesInfo, lit, graph, d) {
-			return setupEvidence{}
-		}
 		actual, ok := spawnedArgumentKey(pass.TypesInfo, site, lit, d.key)
 		if !ok {
+			return setupEvidence{}
+		}
+		if callbackReplacesKey(pass.TypesInfo, pass.Files, lit, graph, d, actual) {
 			return setupEvidence{}
 		}
 		setupKey = actual
@@ -148,7 +148,7 @@ func receiverFieldType(current types.Type, name string) (types.Type, bool) {
 	return nil, false
 }
 
-func callbackReplacesKey(info *types.Info, lit *ast.FuncLit, graph *flow.Graph, done doneCall) bool {
+func callbackReplacesKey(info *types.Info, files []*ast.File, lit *ast.FuncLit, graph *flow.Graph, done doneCall, actual flow.Key) bool {
 	replaced := false
 	ast.Inspect(lit.Body, func(n ast.Node) bool {
 		if replaced {
@@ -161,16 +161,63 @@ func callbackReplacesKey(info *types.Info, lit *ast.FuncLit, graph *flow.Graph, 
 		if !ok {
 			return true
 		}
-		for _, lhs := range assign.Lhs {
-			written, ok := flow.KeyOf(info, lhs)
-			if ok && overlappingKey(written, done.key) && graph.Dominates(assign, done.node) {
-				replaced = true
-				return false
-			}
+		if assignmentProvenReplacement(info, files, assign, done.key, actual) && graph.Dominates(assign, done.node) {
+			replaced = true
+			return false
 		}
 		return true
 	})
 	return replaced
+}
+
+func assignmentProvenReplacement(info *types.Info, files []*ast.File, assign *ast.AssignStmt, parameter, actual flow.Key) bool {
+	if len(assign.Lhs) != len(assign.Rhs) {
+		return false
+	}
+	proven := false
+	for i, lhs := range assign.Lhs {
+		written, ok := flow.KeyOf(info, lhs)
+		if !ok || !overlappingKey(written, parameter) {
+			continue
+		}
+		if !rhsProvenReplacement(info, files, assign.Rhs[i], parameter, actual) {
+			return false
+		}
+		proven = true
+	}
+	return proven
+}
+
+func rhsProvenReplacement(info *types.Info, files []*ast.File, rhs ast.Expr, parameter, actual flow.Key) bool {
+	if key, ok := flow.KeyOf(info, rhs); ok && (key == parameter || key == actual) {
+		return false
+	}
+	if directlyFreshAllocation(info, rhs) {
+		return true
+	}
+	switch x := ast.Unparen(rhs).(type) {
+	case *ast.UnaryExpr:
+		return addressProvenReplacement(info, x, actual)
+	case *ast.Ident:
+		return identProvenReplacement(info, files, x, actual)
+	}
+	return false
+}
+
+func addressProvenReplacement(info *types.Info, x *ast.UnaryExpr, actual flow.Key) bool {
+	if x.Op != token.AND {
+		return false
+	}
+	if key, ok := flow.KeyOf(info, x.X); ok && key == actual {
+		return false
+	}
+	_, ident := ast.Unparen(x.X).(*ast.Ident)
+	return ident
+}
+
+func identProvenReplacement(info *types.Info, files []*ast.File, id *ast.Ident, actual flow.Key) bool {
+	identity, ok := resolveIdentIdentity(info, files, id, 0)
+	return ok && identity.key != actual && identity.class != identityOpaque
 }
 
 func overlappingKey(a, b flow.Key) bool {

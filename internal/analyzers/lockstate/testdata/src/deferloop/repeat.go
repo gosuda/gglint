@@ -141,3 +141,14 @@ func conditionalReplacement(replace bool) {
 		defer s.mu.Unlock() // want "the deferred unlock runs at function exit"
 	}
 }
+
+func outerInitializerSiblingAfterBreak(shared *sync.Mutex) {
+	for range 2 {
+		s := lockFields{mu: shared, other: new(sync.Mutex)}
+		for range 2 {
+			s.mu.Lock()
+			defer s.mu.Unlock() // want "the deferred unlock runs at function exit"
+			break
+		}
+	}
+}

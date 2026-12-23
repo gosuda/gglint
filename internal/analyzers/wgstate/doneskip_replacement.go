@@ -55,7 +55,7 @@ func assignmentReplacesBeforeSpawn(check replacementCheck, assign *ast.AssignStm
 }
 
 func assignmentProvesDifferentReceiver(check replacementCheck, assign *ast.AssignStmt, index int, written flow.Key) bool {
-	rhs, ok := projectedAssignmentRHS(assign, index, written, check.key)
+	rhs, ok := projectedAssignmentRHS(check.info, assign, index, written, check.key)
 	if !ok {
 		return false
 	}
@@ -85,7 +85,7 @@ func freshReplacementProven(check replacementCheck, replacement groupIdentity, a
 	})
 }
 
-func projectedAssignmentRHS(assign *ast.AssignStmt, index int, written, receiver flow.Key) (ast.Expr, bool) {
+func projectedAssignmentRHS(info *types.Info, assign *ast.AssignStmt, index int, written, receiver flow.Key) (ast.Expr, bool) {
 	if index >= len(assign.Rhs) || len(assign.Lhs) != len(assign.Rhs) {
 		return nil, false
 	}
@@ -95,7 +95,7 @@ func projectedAssignmentRHS(assign *ast.AssignStmt, index int, written, receiver
 	}
 	rhs := assign.Rhs[index]
 	if len(path) != 0 {
-		rhs = compositePathValue(rhs, path)
+		rhs = compositePathValue(info, rhs, path)
 		if rhs == nil {
 			return nil, false
 		}
@@ -154,7 +154,7 @@ func currentReceiverIdentity(check replacementCheck) (groupIdentity, bool) {
 		return groupIdentity{}, false
 	}
 	if check.key.Path != "" {
-		bound = compositePathValue(bound, strings.Split(strings.TrimPrefix(check.key.Path, "."), "."))
+		bound = compositePathValue(check.info, bound, strings.Split(strings.TrimPrefix(check.key.Path, "."), "."))
 		if bound == nil {
 			return groupIdentity{}, false
 		}
@@ -162,7 +162,7 @@ func currentReceiverIdentity(check replacementCheck) (groupIdentity, bool) {
 	return resolveBoundIdentity(check.info, check.files, check.key, bound, 0)
 }
 
-func compositePathValue(expr ast.Expr, path []string) ast.Expr {
+func compositePathValue(info *types.Info, expr ast.Expr, path []string) ast.Expr {
 	current := ast.Unparen(expr)
 	for _, name := range path {
 		if unary, ok := current.(*ast.UnaryExpr); ok && unary.Op == token.AND {
@@ -172,7 +172,7 @@ func compositePathValue(expr ast.Expr, path []string) ast.Expr {
 		if !ok {
 			return nil
 		}
-		current = compositeFieldValue(lit, name)
+		current = compositeFieldValue(info, lit, name)
 		if current == nil {
 			return nil
 		}
@@ -180,15 +180,31 @@ func compositePathValue(expr ast.Expr, path []string) ast.Expr {
 	return current
 }
 
-func compositeFieldValue(lit *ast.CompositeLit, name string) ast.Expr {
-	for _, element := range lit.Elts {
-		kv, ok := element.(*ast.KeyValueExpr)
-		if !ok {
+func compositeFieldValue(info *types.Info, lit *ast.CompositeLit, name string) ast.Expr {
+	position := compositeFieldPosition(info.TypeOf(lit), name)
+	for i, element := range lit.Elts {
+		if kv, ok := element.(*ast.KeyValueExpr); ok {
+			if id, ok := ast.Unparen(kv.Key).(*ast.Ident); ok && id.Name == name {
+				return kv.Value
+			}
 			continue
 		}
-		if id, ok := ast.Unparen(kv.Key).(*ast.Ident); ok && id.Name == name {
-			return kv.Value
+		if i == position {
+			return element
 		}
 	}
 	return nil
+}
+
+func compositeFieldPosition(t types.Type, name string) int {
+	st, ok := types.Unalias(t).Underlying().(*types.Struct)
+	if !ok {
+		return -1
+	}
+	for i := range st.NumFields() {
+		if st.Field(i).Name() == name {
+			return i
+		}
+	}
+	return -1
 }

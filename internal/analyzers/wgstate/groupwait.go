@@ -5,6 +5,7 @@ import (
 	"go/token"
 	"go/types"
 	"slices"
+	"strings"
 
 	"golang.org/x/tools/go/analysis"
 	"golang.org/x/tools/go/analysis/passes/ctrlflow"
@@ -129,9 +130,6 @@ func originalGroupKeys(pass *analysis.Pass, fn ast.Node, key flow.Key, site ast.
 }
 
 func originalGroupKey(pass *analysis.Pass, fn ast.Node, key flow.Key, site ast.Node) flow.Key {
-	if key.Path != "" {
-		return key
-	}
 	rhs, uncertain := reachingBinding(pass, fn, key.Root, site)
 	if uncertain {
 		return key
@@ -141,6 +139,12 @@ func originalGroupKey(pass *analysis.Pass, fn ast.Node, key flow.Key, site ast.N
 	}
 	if rhs == nil {
 		return key
+	}
+	if key.Path != "" {
+		rhs = compositePathValue(pass.TypesInfo, rhs, strings.Split(strings.TrimPrefix(key.Path, "."), "."))
+		if rhs == nil {
+			return key
+		}
 	}
 	if pointee, ok := boundObject(pass.TypesInfo, pass.Files, rhs); ok {
 		return pointee
@@ -355,6 +359,9 @@ func (s *bindingSearch) collect(stmt ast.Stmt, lhs, rhs []ast.Expr) {
 	if stmt.Pos() >= s.site.Pos() || expressionsContain(rhs, s.site) {
 		return
 	}
+	if !s.reachesLaunch(stmt) {
+		return
+	}
 	value := boundKeyRHS(s.info, lhs, rhs, s.key)
 	if value == nil {
 		s.recordUnboundOverlap(stmt, lhs)
@@ -371,41 +378,58 @@ func (s *bindingSearch) collect(stmt ast.Stmt, lhs, rhs []ast.Expr) {
 }
 
 func (s *bindingSearch) recordUnboundOverlap(stmt ast.Stmt, lhs []ast.Expr) {
-	if !assignmentOverlapsKey(s.info, lhs, s.key) {
-		return
+	if assignmentOverlapsKey(s.info, lhs, s.key) && s.reachesLaunch(stmt) {
+		s.recordUnknown(stmt.Pos())
 	}
+}
+
+func (s *bindingSearch) reachesLaunch(stmt ast.Stmt) bool {
 	if s.graph == nil || s.graph.Reaches(stmt, s.site, nil) {
-		s.recordUnknown(stmt.Pos())
-		return
+		return true
 	}
-	if invocation := directInvocationProxy(s.parents, stmt); invocation != nil && s.graph.Reaches(invocation, s.site, nil) {
-		s.recordUnknown(stmt.Pos())
-	}
+	invocation := directInvocationProxy(s.parents, stmt)
+	return invocation != nil && s.graph.Reaches(invocation, s.site, nil)
 }
 
 func directInvocationProxy(parents map[ast.Node]ast.Node, node ast.Node) ast.Node {
 	current := node
 	for {
-		lit := enclosingFuncLiteral(parents, current)
-		if lit == nil {
+		call, nested := synchronousInvocation(parents, current)
+		if call == nil {
 			return nil
 		}
-		fun := ast.Node(lit)
-		for {
-			parent := parents[fun]
-			if _, ok := parent.(*ast.ParenExpr); !ok {
-				break
-			}
-			fun = parent
-		}
-		call, ok := parents[fun].(*ast.CallExpr)
-		if !ok || ast.Unparen(call.Fun) != fun {
-			return nil
-		}
-		if enclosingFuncLiteral(parents, call) == nil {
+		if !nested {
 			return call
 		}
 		current = call
+	}
+}
+
+func synchronousInvocation(parents map[ast.Node]ast.Node, node ast.Node) (*ast.CallExpr, bool) {
+	lit := enclosingFuncLiteral(parents, node)
+	if lit == nil {
+		return nil, false
+	}
+	fun := invocationFun(parents, lit)
+	call, ok := parents[fun].(*ast.CallExpr)
+	if !ok || ast.Unparen(call.Fun) != fun {
+		return nil, false
+	}
+	switch parents[call].(type) {
+	case *ast.DeferStmt, *ast.GoStmt:
+		return nil, false
+	}
+	return call, enclosingFuncLiteral(parents, call) != nil
+}
+
+func invocationFun(parents map[ast.Node]ast.Node, lit *ast.FuncLit) ast.Node {
+	fun := ast.Node(lit)
+	for {
+		parent := parents[fun]
+		if _, ok := parent.(*ast.ParenExpr); !ok {
+			return fun
+		}
+		fun = parent
 	}
 }
 
@@ -480,7 +504,7 @@ func boundKeyRHS(info *types.Info, lhs, rhs []ast.Expr, key flow.Key) ast.Expr {
 		if !ok {
 			continue
 		}
-		if value, ok := projectedReceiverValue(rhs[i], written, key); ok {
+		if value, ok := projectedReceiverValue(info, rhs[i], written, key); ok {
 			return value
 		}
 	}
@@ -496,7 +520,7 @@ func assignmentKeyOf(info *types.Info, target ast.Expr) (flow.Key, bool) {
 	return flow.KeyOf(info, target)
 }
 
-func projectedReceiverValue(rhs ast.Expr, written, receiver flow.Key) (ast.Expr, bool) {
+func projectedReceiverValue(info *types.Info, rhs ast.Expr, written, receiver flow.Key) (ast.Expr, bool) {
 	path, ok := receiverProjection(written, receiver)
 	if !ok {
 		return nil, false
@@ -504,7 +528,7 @@ func projectedReceiverValue(rhs ast.Expr, written, receiver flow.Key) (ast.Expr,
 	if len(path) == 0 {
 		return rhs, true
 	}
-	value := compositePathValue(rhs, path)
+	value := compositePathValue(info, rhs, path)
 	return value, value != nil
 }
 

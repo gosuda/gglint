@@ -1000,3 +1000,16 @@ func doneskipReportedSyncLiteralTupleWrite(stop bool, groups map[string]*sync.Wa
 	}()
 	p.Wait()
 }
+
+func doneskipReportedSelfAssignedParameter(stop bool) {
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func(w *sync.WaitGroup) {
+		w = w
+		if stop {
+			return // want "skips w.Done"
+		}
+		w.Done()
+	}(&wg)
+	wg.Wait()
+}

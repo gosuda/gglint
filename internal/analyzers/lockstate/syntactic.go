@@ -98,7 +98,7 @@ func freshAssignStorage(info *types.Info, lhs, rhs []ast.Expr, key flow.Key) boo
 		if isMutexValue(info.TypeOf(target)) {
 			return true
 		}
-		if i < len(rhs) && freshMutexInitializer(info, rhs[i]) {
+		if i < len(rhs) && freshMutexInitializer(info, rhs[i], target, key) {
 			return true
 		}
 	}
@@ -156,20 +156,90 @@ func structField(st *types.Struct, name string) *types.Var {
 	return nil
 }
 
-func freshMutexInitializer(info *types.Info, rhs ast.Expr) bool {
-	fresh := directFreshMutexInitializer(info, rhs)
-	if !fresh {
-		ast.Inspect(rhs, func(n ast.Node) bool {
-			if fresh {
-				return false
+func freshMutexInitializer(info *types.Info, rhs, target ast.Expr, key flow.Key) bool {
+	written, ok := flow.KeyOf(info, target)
+	if !ok {
+		if id, isIdent := ast.Unparen(target).(*ast.Ident); isIdent {
+			if v, isVar := info.Defs[id].(*types.Var); isVar {
+				written, ok = flow.Key{Root: v}, true
 			}
-			if e, ok := n.(ast.Expr); ok {
-				fresh = n != rhs && directFreshMutexInitializer(info, e)
-			}
-			return !fresh
-		})
+		}
 	}
-	return fresh
+	if !ok || written.Root != key.Root {
+		return false
+	}
+	remainder, ok := receiverPathRemainder(written.Path, key.Path)
+	if !ok {
+		return false
+	}
+	if remainder != "" {
+		rhs = initializerPathValue(info, rhs, strings.Split(remainder, "."))
+		if rhs == nil {
+			return false
+		}
+	}
+	return directFreshMutexInitializer(info, rhs)
+}
+
+func receiverPathRemainder(base, full string) (string, bool) {
+	if base == full {
+		return "", true
+	}
+	if base == "" {
+		return strings.CutPrefix(full, ".")
+	}
+	if rest, ok := strings.CutPrefix(full, base+"."); ok {
+		return rest, true
+	}
+	return "", false
+}
+
+func initializerPathValue(info *types.Info, rhs ast.Expr, path []string) ast.Expr {
+	current := ast.Unparen(rhs)
+	for _, name := range path {
+		if unary, ok := current.(*ast.UnaryExpr); ok && unary.Op == token.AND {
+			current = ast.Unparen(unary.X)
+		}
+		lit, ok := current.(*ast.CompositeLit)
+		if !ok {
+			return nil
+		}
+		current = compositeInitializerField(info, lit, name)
+		if current == nil {
+			return nil
+		}
+		current = ast.Unparen(current)
+	}
+	return current
+}
+
+func compositeInitializerField(info *types.Info, lit *ast.CompositeLit, name string) ast.Expr {
+	position := initializerFieldPosition(info.TypeOf(lit), name)
+	for i, element := range lit.Elts {
+		if kv, ok := element.(*ast.KeyValueExpr); ok {
+			if id, ok := ast.Unparen(kv.Key).(*ast.Ident); ok && id.Name == name {
+				return kv.Value
+			}
+			continue
+		}
+		if i == position {
+			return element
+		}
+	}
+	return nil
+}
+
+func initializerFieldPosition(t types.Type, name string) int {
+	st, ok := types.Unalias(t).Underlying().(*types.Struct)
+	if !ok {
+		return -1
+	}
+	for i := range st.NumFields() {
+		if st.Field(i).Name() == name {
+			return i
+		}
+	}
+	return -1
 }
 
 func directFreshMutexInitializer(info *types.Info, rhs ast.Expr) bool {
