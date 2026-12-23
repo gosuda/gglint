@@ -333,3 +333,21 @@ func returningTupleWritePreservesBinding(skip bool, groups map[string]*errgroup.
 	})
 	return a.Wait()
 }
+
+func repeatedTryGoFreshResetBeforeLaunch() error {
+	var a, b errgroup.Group
+	p := &a
+	for range 2 {
+		p = new(errgroup.Group)
+		launched := p
+		started := make(chan struct{})
+		p, _ = &b, p.TryGo(func() error {
+			<-started
+			p = &b
+			return p.Wait()
+		})
+		close(started)
+		_ = launched.Wait()
+	}
+	return a.Wait()
+}

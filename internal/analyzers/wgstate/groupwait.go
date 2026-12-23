@@ -227,6 +227,9 @@ func assignmentCanPreserveKeys(info *types.Info, assign *ast.AssignStmt, key flo
 }
 
 func assignmentRHSMayPreserveKey(info *types.Info, rhs ast.Expr, key flow.Key, candidates []ast.Expr) bool {
+	if directlyFreshAllocation(info, rhs) {
+		return false
+	}
 	rhsKey, ok := receiverExprKey(info, rhs)
 	if !ok {
 		return true
@@ -335,6 +338,19 @@ func (s *bindingSearch) collectDecl(stmt *ast.DeclStmt) {
 	}
 }
 
+func directlyFreshAllocation(info *types.Info, rhs ast.Expr) bool {
+	switch x := ast.Unparen(rhs).(type) {
+	case *ast.CallExpr:
+		return isNewCall(info, x)
+	case *ast.UnaryExpr:
+		if x.Op == token.AND {
+			_, ok := ast.Unparen(x.X).(*ast.CompositeLit)
+			return ok
+		}
+	}
+	return false
+}
+
 func (s *bindingSearch) collect(stmt ast.Stmt, lhs, rhs []ast.Expr) {
 	if stmt.Pos() >= s.site.Pos() || expressionsContain(rhs, s.site) {
 		return
@@ -355,9 +371,51 @@ func (s *bindingSearch) collect(stmt ast.Stmt, lhs, rhs []ast.Expr) {
 }
 
 func (s *bindingSearch) recordUnboundOverlap(stmt ast.Stmt, lhs []ast.Expr) {
-	if assignmentOverlapsKey(s.info, lhs, s.key) && (s.graph == nil || s.graph.Reaches(stmt, s.site, nil)) {
+	if !assignmentOverlapsKey(s.info, lhs, s.key) {
+		return
+	}
+	if s.graph == nil || s.graph.Reaches(stmt, s.site, nil) {
+		s.recordUnknown(stmt.Pos())
+		return
+	}
+	if invocation := directInvocationProxy(s.parents, stmt); invocation != nil && s.graph.Reaches(invocation, s.site, nil) {
 		s.recordUnknown(stmt.Pos())
 	}
+}
+
+func directInvocationProxy(parents map[ast.Node]ast.Node, node ast.Node) ast.Node {
+	current := node
+	for {
+		lit := enclosingFuncLiteral(parents, current)
+		if lit == nil {
+			return nil
+		}
+		fun := ast.Node(lit)
+		for {
+			parent := parents[fun]
+			if _, ok := parent.(*ast.ParenExpr); !ok {
+				break
+			}
+			fun = parent
+		}
+		call, ok := parents[fun].(*ast.CallExpr)
+		if !ok || ast.Unparen(call.Fun) != fun {
+			return nil
+		}
+		if enclosingFuncLiteral(parents, call) == nil {
+			return call
+		}
+		current = call
+	}
+}
+
+func enclosingFuncLiteral(parents map[ast.Node]ast.Node, node ast.Node) *ast.FuncLit {
+	for cur := parents[node]; cur != nil; cur = parents[cur] {
+		if lit, ok := cur.(*ast.FuncLit); ok {
+			return lit
+		}
+	}
+	return nil
 }
 
 func (s *bindingSearch) recordUnknown(pos token.Pos) {

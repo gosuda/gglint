@@ -968,3 +968,35 @@ func doneskipSilentLoopNewFreshReceiverAfterAdd(stop bool) {
 	}()
 	p.Wait()
 }
+
+func doneskipSilentLoopFreshReceiverAcrossIterations(stop bool) {
+	var p *sync.WaitGroup
+	for range 2 {
+		fresh := new(sync.WaitGroup)
+		p = fresh
+		go func(wg *sync.WaitGroup) {
+			if stop {
+				return
+			}
+			wg.Add(1)
+			wg.Done()
+		}(p)
+		p.Add(1)
+		p.Done()
+	}
+}
+
+func doneskipReportedSyncLiteralTupleWrite(stop bool, groups map[string]*sync.WaitGroup) {
+	var a, b sync.WaitGroup
+	p := &a
+	func() { p, _ = groups["spare"] }()
+	p.Add(1)
+	p = &b
+	go func() {
+		if stop {
+			return // want "skips p.Done"
+		}
+		p.Done()
+	}()
+	p.Wait()
+}
