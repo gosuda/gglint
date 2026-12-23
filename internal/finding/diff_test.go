@@ -691,3 +691,23 @@ func TestResolveRevisionAcceptsTreesAndSelectorsWithDots(t *testing.T) {
 		t.Fatalf("selector with dots: %v", err)
 	}
 }
+
+func TestTwoDotRangeUsesSurvivingBranchHeaderForDuplicateBodies(t *testing.T) {
+	t.Chdir(t.TempDir())
+	base := "package p\n\nfunc f() {\n\tif a {\n\t\tprintln(\"left\")\n\t\tprintln(\"right\")\n\t\tpanic(\"ready\")\n\t}\n\tif b {\n\t\tprintln(\"left\")\n\t\tprintln(\"right\")\n\t\tpanic(\"TODO\")\n\t}\n}\n"
+	right := strings.Replace(base, "ready", "TODO", 1)
+	joined := "package p\n\nfunc f() {\n\tif a { println(\"left\"); println(\"right\"); panic(\"TODO\") }\n}\n"
+	if got := shortenedReplacementFindingsAtLine(t, base, right, joined, 4); len(got) != 1 {
+		t.Fatalf("lost surviving duplicate diagnostic despite its branch header: %v", got)
+	}
+}
+
+func TestTwoDotRangeDoesNotUseUnrelatedRawLiteralDelimiters(t *testing.T) {
+	t.Chdir(t.TempDir())
+	base := "package p\n\nfunc f() {\n\tif a {\n\t\tpanic(`\nTODO\n\t\t`)\n\t}\n\tif b {\n\t\tprintln(`Z`)\n\t\tprintln(`\nTODO\n\t\t`)\n\t}\n}\n"
+	right := strings.Replace(base, "\t\tprintln(`\nTODO", "\t\tpanic(`\nTODO", 1)
+	joined := "package p\n\nfunc f() {\n\tif b && enabled { panic(`TODO`) }\n}\n"
+	if got := shortenedReplacementFindingsAtLine(t, base, right, joined, 4); len(got) != 1 {
+		t.Fatalf("lost compacted panic diagnostic through unrelated raw-literal delimiters: %v", got)
+	}
+}

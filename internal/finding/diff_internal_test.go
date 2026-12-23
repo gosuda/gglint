@@ -92,14 +92,17 @@ func TestAlignmentTokensNormalizeRawLiteralBoundaries(t *testing.T) {
 	t.Parallel()
 	source := flattenContentTokens([]string{"panic(`"})
 	dest := flattenContentTokens([]string{"panic(`TODO`)"})
-	if len(source) != 3 || len(dest) != 6 {
+	if len(source) != 3 || len(dest) != 4 {
 		t.Fatalf("unexpected token counts: source=%v dest=%v", source, dest)
 	}
-	if source[2].text != dest[2].text || source[2].text != "`" {
+	if !alignmentTokensMatch(source[2], dest[2]) {
 		t.Fatalf("raw opening boundary does not match compact literal boundary: %q vs %q", source[2].text, dest[2].text)
 	}
-	if dest[3].text != "`TODO`" {
-		t.Fatalf("complete raw literal was not preserved: %v", dest)
+	if dest[2].text != "`TODO`" {
+		t.Fatalf("complete raw literal was not atomic: %v", dest)
+	}
+	if alignmentTokensMatch(flatContentToken{text: "`Z`"}, dest[2]) {
+		t.Fatal("distinct complete raw literals matched")
 	}
 }
 

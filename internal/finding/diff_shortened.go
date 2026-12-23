@@ -43,23 +43,93 @@ func contextualShortenedMatch(edit diffHunk, offset int, needle string, matches 
 }
 
 func shortenedContextScore(edit diffHunk, sourceOffset, destOffset int, needle string) (score int, distinguished bool) {
-	for depth, tokens := range precedingContextTokens(edit.sourceLines, sourceOffset, needle, 2) {
-		if contextTokensNear(tokens, edit.destLines, destOffset, true, needle) {
-			score += 2 - depth
-			if distinguishingContext(edit.sourceLines, sourceOffset, needle, depth, true, tokens) {
-				distinguished = true
-			}
-		}
+	precedingScore, precedingDistinguished := directionalContextScore(edit, sourceOffset, destOffset, needle, true)
+	followingScore, followingDistinguished := directionalContextScore(edit, sourceOffset, destOffset, needle, false)
+	headerScore, headerDistinguished := blockHeaderScore(edit, sourceOffset, destOffset, needle)
+	return precedingScore + followingScore + headerScore,
+		precedingDistinguished || followingDistinguished || headerDistinguished
+}
+
+func directionalContextScore(edit diffHunk, sourceOffset, destOffset int, needle string, before bool) (score int, distinguished bool) {
+	contexts := precedingContextTokens(edit.sourceLines, sourceOffset, needle, 2)
+	if !before {
+		contexts = followingContextTokens(edit.sourceLines, sourceOffset, needle, 2)
 	}
-	for depth, tokens := range followingContextTokens(edit.sourceLines, sourceOffset, needle, 2) {
-		if contextTokensNear(tokens, edit.destLines, destOffset, false, needle) {
-			score += 2 - depth
-			if distinguishingContext(edit.sourceLines, sourceOffset, needle, depth, false, tokens) {
-				distinguished = true
-			}
+	for depth, tokens := range contexts {
+		if !contextTokensNear(tokens, edit.destLines, destOffset, before, needle) {
+			continue
+		}
+		score += 2 - depth
+		if distinguishingContext(edit.sourceLines, sourceOffset, needle, depth, before, tokens) {
+			distinguished = true
 		}
 	}
 	return score, distinguished
+}
+
+func blockHeaderScore(edit diffHunk, sourceOffset, destOffset int, needle string) (score int, distinguished bool) {
+	tokens := enclosingBlockHeader(edit.sourceLines, sourceOffset, needle)
+	if len(tokens) == 0 || !contextTokensNear(tokens, edit.destLines, destOffset, true, needle) {
+		return 0, false
+	}
+	return 1, distinguishingBlockHeader(edit.sourceLines, sourceOffset, needle, tokens)
+}
+
+func enclosingBlockHeader(lines []string, offset int, needle string) []string {
+	depth := 0
+	for at := offset - 1; at >= 0; at-- {
+		all := nonCommentTokens(scanContentTokens(strings.TrimSpace(lines[at])))
+		if len(all) == 0 {
+			continue
+		}
+		tokens := contextLineTokens(lines[at], needle)
+		if depth == 0 && blockHeader(tokens) {
+			return tokens
+		}
+		if len(tokens) != 0 && tokens[0] == "func" {
+			return nil
+		}
+		depth += tokenCount(all, "}") - tokenCount(all, "{")
+		if depth < 0 {
+			depth = 0
+		}
+	}
+	return nil
+}
+
+func tokenCount(tokens []string, needle string) int {
+	count := 0
+	for _, token := range tokens {
+		if token == needle {
+			count++
+		}
+	}
+	return count
+}
+
+func blockHeader(tokens []string) bool {
+	if len(tokens) == 0 {
+		return false
+	}
+	switch tokens[0] {
+	case "if", "for", "switch", "select", "else":
+		return slices.Contains(tokens, "{")
+	case "case", "default":
+		return slices.Contains(tokens, ":")
+	}
+	return false
+}
+
+func distinguishingBlockHeader(lines []string, offset int, needle string, tokens []string) bool {
+	for other, line := range lines {
+		if other == offset || strings.TrimSpace(line) != needle {
+			continue
+		}
+		if slices.Equal(tokens, enclosingBlockHeader(lines, other, needle)) {
+			return false
+		}
+	}
+	return true
 }
 
 func distinguishingContext(lines []string, offset int, needle string, depth int, before bool, tokens []string) bool {
@@ -270,14 +340,18 @@ func flattenContentTokens(lines []string) []flatContentToken {
 }
 
 func alignmentFlatTokens(text string, line int) []flatContentToken {
-	if len(text) >= 2 && strings.HasPrefix(text, "`") && strings.HasSuffix(text, "`") {
-		return []flatContentToken{
-			{text: "`", line: line},
-			{text: text, line: line},
-			{text: "`", line: line},
-		}
-	}
 	return []flatContentToken{{text: text, line: line}}
+}
+
+func alignmentTokensMatch(source, dest flatContentToken) bool {
+	if source.text == dest.text {
+		return true
+	}
+	return rawBoundaryAndLiteral(source.text, dest.text) || rawBoundaryAndLiteral(dest.text, source.text)
+}
+
+func rawBoundaryAndLiteral(boundary, literal string) bool {
+	return boundary == "`" && len(literal) >= 2 && strings.HasPrefix(literal, "`") && strings.HasSuffix(literal, "`")
 }
 
 func meaningfulTokenIndexes(tokens []flatContentToken, line int) []int {
@@ -341,7 +415,7 @@ func (a *tokenAlignment) align(ctx context.Context, source, dest tokenSeqRange) 
 
 func (a *tokenAlignment) appendSingle(sourceAt int, dest tokenSeqRange) {
 	for at := dest.start; at < dest.end; at++ {
-		if a.source[sourceAt].text == a.dest[at].text {
+		if alignmentTokensMatch(a.source[sourceAt], a.dest[at]) {
 			a.pairs = append(a.pairs, [2]int{sourceAt, at})
 			return
 		}
@@ -385,7 +459,7 @@ func forwardLCSLengths(ctx context.Context, source, dest []flatContentToken, sou
 				return nil, false
 			}
 			switch {
-			case source[sourceAt].text == dest[destStart+destAt-1].text:
+			case alignmentTokensMatch(source[sourceAt], dest[destStart+destAt-1]):
 				current[destAt] = previous[destAt-1] + 1
 			case previous[destAt] >= current[destAt-1]:
 				current[destAt] = previous[destAt]
@@ -414,7 +488,7 @@ func backwardLCSLengths(ctx context.Context, source, dest []flatContentToken, so
 				return nil, false
 			}
 			switch {
-			case source[sourceAt].text == dest[destStart+destAt].text:
+			case alignmentTokensMatch(source[sourceAt], dest[destStart+destAt]):
 				current[destAt] = previous[destAt+1] + 1
 			case previous[destAt] >= current[destAt+1]:
 				current[destAt] = previous[destAt]
