@@ -405,6 +405,47 @@ func (g *Graph) Reaches(from, to ast.Node, avoid func(ast.Node) bool) bool {
 	return g.reach(f, t, avoid)
 }
 
+// CanExitAvoiding reports whether control can reach a return from the
+// function entry without passing through a node that avoid accepts.
+func (g *Graph) CanExitAvoiding(avoid func(ast.Node) bool) bool {
+	if g == nil {
+		return false
+	}
+	for _, entry := range g.entryNodes() {
+		if g.reachesReturn(entry, avoid) {
+			return true
+		}
+	}
+	return false
+}
+
+func (g *Graph) reachesReturn(entry ast.Node, avoid func(ast.Node) bool) bool {
+	if avoid != nil && avoid(entry) {
+		return false
+	}
+	if _, ok := entry.(*ast.ReturnStmt); ok {
+		return true
+	}
+	visited := map[ast.Node]bool{}
+	stack := slices.Clone(g.next(entry))
+	for len(stack) > 0 {
+		n := stack[len(stack)-1]
+		stack = stack[:len(stack)-1]
+		if visited[n] {
+			continue
+		}
+		visited[n] = true
+		if avoid != nil && avoid(n) {
+			continue
+		}
+		if _, ok := n.(*ast.ReturnStmt); ok {
+			return true
+		}
+		stack = append(stack, g.next(n)...)
+	}
+	return false
+}
+
 // SameNode reports whether a and b lie in one node of g. A body lies in
 // the node that it enters first.
 func (g *Graph) SameNode(a, b ast.Node) bool {

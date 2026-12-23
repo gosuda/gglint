@@ -543,3 +543,65 @@ func optionalThenUnconditionalRebindingBeforeLaunch(switchGroup bool) error {
 	}()
 	return a.Wait()
 }
+
+func conditionalLiteralWriteDoesNotHideSelfWait(swap bool) error {
+	var a, b errgroup.Group
+	p := &a
+	func() {
+		if swap {
+			p = &b
+		}
+	}()
+	p.Go(func() error {
+		p = &a
+		return p.Wait() // want "so it waits for itself"
+	})
+	return a.Wait()
+}
+
+func skippedComplementaryRebindingDoesNotHideSelfWait(rebind, choose bool) error {
+	var a, b, c errgroup.Group
+	p := &a
+	if rebind {
+		if choose {
+			p = &b
+		} else {
+			p = &c
+		}
+	}
+	p.Go(func() error {
+		p = &a
+		return p.Wait() // want "so it waits for itself"
+	})
+	return a.Wait()
+}
+
+func singleIterationConditionalWriteDoesNotHideSelfWait(swap bool) error {
+	var a, b errgroup.Group
+	p := &a
+	for range 1 {
+		if swap {
+			p = &b
+		}
+		p.Go(func() error {
+			p = &a
+			return p.Wait() // want "so it waits for itself"
+		})
+	}
+	return a.Wait()
+}
+
+func repeatedConditionalWriteDoesNotHideSelfWait(swap bool) error {
+	var a, b errgroup.Group
+	p := &a
+	for range 2 {
+		if swap {
+			p = &b
+		}
+		p.Go(func() error {
+			p = &a
+			return p.Wait() // want "so it waits for itself"
+		})
+	}
+	return a.Wait()
+}

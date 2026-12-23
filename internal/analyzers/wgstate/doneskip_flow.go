@@ -119,7 +119,7 @@ func (f *receiverFlow) replacementStableAt(done doneCall) bool {
 func (f *receiverFlow) stableWriteAt(n, done ast.Node) bool {
 	switch write := n.(type) {
 	case *ast.AssignStmt:
-		return !assignmentWritesKey(f.info, write, f.parameter) || f.writeCoveredByReplacement(write, done) || f.assignmentProvenDistinct(write)
+		return !assignmentWritesKey(f.info, write, f.parameter) || f.writeCoveredByReplacement(write, done) || assignmentPreservesReceiver(f.info, write, f.parameter) || f.assignmentProvenDistinct(write)
 	case *ast.RangeStmt:
 		return f.rangeTargetsStable(write, done)
 	}
@@ -167,6 +167,29 @@ func (f *receiverFlow) assignmentProvenDistinct(assign *ast.AssignStmt) bool {
 		}
 	}
 	return true
+}
+
+func assignmentPreservesReceiver(info *types.Info, assign *ast.AssignStmt, parameter flow.Key) bool {
+	if len(assign.Lhs) != len(assign.Rhs) {
+		return false
+	}
+	overlaps := 0
+	for i, lhs := range assign.Lhs {
+		written, ok := flow.KeyOf(info, lhs)
+		if !ok || !overlappingKey(written, parameter) {
+			continue
+		}
+		overlaps++
+		rhs, ok := projectedAssignmentRHS(info, assign, i, written, parameter)
+		if !ok {
+			return false
+		}
+		read, ok := flow.KeyOf(info, rhs)
+		if !ok || read != written {
+			return false
+		}
+	}
+	return overlaps == 1
 }
 
 func (f *receiverFlow) projectedIdentity(rhs ast.Expr, written flow.Key, value groupIdentity, known bool, site ast.Node) (groupIdentity, bool) {

@@ -1383,3 +1383,38 @@ func doneskipReportedAliasRestoredOriginalAllocation(restore, stop bool) {
 	}(caller)
 	caller.Wait()
 }
+
+func doneskipReportedReplacementRestoredRegisteredFreshGroup(restore, stop bool) {
+	original := new(sync.WaitGroup)
+	p := original
+	p.Add(1)
+	p = new(sync.WaitGroup)
+	if restore {
+		p = original
+	}
+	go func() {
+		if stop {
+			return // want "skips p.Done"
+		}
+		p.Done()
+	}()
+	p.Wait()
+}
+
+func doneskipSafeConditionalSelfAssignmentAfterReplacement(keep, stop bool) {
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func(w *sync.WaitGroup) {
+		defer wg.Done()
+		w = new(sync.WaitGroup)
+		if keep {
+			w = w
+		}
+		if stop {
+			return
+		}
+		w.Add(1)
+		w.Done()
+	}(&wg)
+	wg.Wait()
+}

@@ -2,7 +2,10 @@ package wgstate
 
 import (
 	"go/ast"
+	"go/types"
 	"slices"
+
+	"github.com/gosuda/gglint/internal/flow"
 )
 
 func unconditionalLiteralStatement(parents map[ast.Node]ast.Node, stmt ast.Stmt) bool {
@@ -66,109 +69,130 @@ func containsControlExit(node ast.Node) bool {
 	return found
 }
 
-func unavoidableWriteProjection(parents map[ast.Node]ast.Node, write ast.Node) ast.Node {
-	projection := write
-	for {
-		lit := enclosingFuncLiteral(parents, projection)
-		if lit == nil {
-			return projection
-		}
-		invocation, nested := synchronousInvocation(parents, projection)
-		if invocation == nil {
-			return nil
-		}
-		if !nested {
-			return invocation
-		}
-		stmt := surroundingStatement(parents, invocation)
-		stmtNode, ok := stmt.(ast.Stmt)
-		if !ok || !unconditionalLiteralStatement(parents, stmtNode) {
-			return nil
-		}
-		projection = invocation
+func invokedLiteral(call *ast.CallExpr) *ast.FuncLit {
+	lit, ok := ast.Unparen(call.Fun).(*ast.FuncLit)
+	if !ok {
+		return nil
 	}
+	return lit
 }
 
-func writesCoverComplementaryBranches(parents map[ast.Node]ast.Node, writes []ast.Node) bool {
-	seen := make(map[*ast.IfStmt]map[bool]bool)
+func directLiteralInvocations(lit *ast.FuncLit) []*ast.CallExpr {
+	var calls []*ast.CallExpr
+	ast.Inspect(lit.Body, func(n ast.Node) bool {
+		switch n := n.(type) {
+		case *ast.CallExpr:
+			if invokedLiteral(n) != nil {
+				calls = append(calls, n)
+			}
+		case *ast.FuncLit:
+			return false
+		}
+		return true
+	})
+	return calls
+}
+
+func directWritesInLiteral(parents map[ast.Node]ast.Node, writes []ast.Node, lit *ast.FuncLit) []ast.Node {
+	var direct []ast.Node
 	for _, write := range writes {
-		stmt, thenBranch := controllingIfBranch(parents, write)
-		if stmt == nil {
-			continue
+		if enclosingFuncLiteral(parents, write) == lit {
+			direct = append(direct, write)
 		}
-		branches := seen[stmt]
-		if branches == nil {
-			branches = make(map[bool]bool)
-			seen[stmt] = branches
+	}
+	return direct
+}
+
+func writesWithin(node ast.Node, writes []ast.Node) []ast.Node {
+	var inside []ast.Node
+	for _, write := range writes {
+		if node.Pos() <= write.Pos() && write.End() <= node.End() {
+			inside = append(inside, write)
 		}
-		branches[thenBranch] = true
-		if branches[true] && branches[false] {
+	}
+	return inside
+}
+
+func (s *bindingSearch) invocationMustWrite(call *ast.CallExpr, writes []ast.Node, memo map[*ast.CallExpr]*bool) bool {
+	if known := memo[call]; known != nil {
+		return *known
+	}
+	result := false
+	memo[call] = &result
+	lit := invokedLiteral(call)
+	if lit == nil || lit.Body == nil {
+		return false
+	}
+	inside := writesWithin(lit.Body, writes)
+	if len(inside) == 0 {
+		return false
+	}
+	graph := flow.NewGraph(s.pass, lit)
+	if graph == nil {
+		return false
+	}
+	direct := directWritesInLiteral(s.parents, inside, lit)
+	calls := directLiteralInvocations(lit)
+	avoid := func(n ast.Node) bool {
+		if slices.ContainsFunc(direct, func(write ast.Node) bool { return graph.SameNode(n, write) }) {
 			return true
 		}
+		return slices.ContainsFunc(calls, func(nested *ast.CallExpr) bool {
+			return graph.SameNode(n, nested) && s.invocationMustWrite(nested, writes, memo)
+		})
 	}
-	return false
+	result = !graph.CanExitAvoiding(avoid)
+	return result
 }
 
-func controllingIfBranch(parents map[ast.Node]ast.Node, write ast.Node) (*ast.IfStmt, bool) {
-	current := write
-	for current != nil {
-		branch, then, found := directIfBranch(parents, current)
-		if found {
-			return branch, then
-		}
-		lit := enclosingFuncLiteral(parents, current)
-		if lit == nil {
-			return nil, false
-		}
-		invocation, _ := synchronousInvocation(parents, current)
-		if invocation == nil {
-			return nil, false
-		}
-		current = invocation
-	}
-	return nil, false
-}
-
-func directIfBranch(parents map[ast.Node]ast.Node, node ast.Node) (*ast.IfStmt, bool, bool) {
-	for cur, child := parents[node], node; cur != nil; cur, child = parents[cur], cur {
-		if branch, then, found := ifBranchChild(cur, child); found {
-			return branch, then, true
-		}
-		if branchSearchBoundary(cur) {
-			return nil, false, false
-		}
-	}
-	return nil, false, false
-}
-
-func ifBranchChild(cur, child ast.Node) (*ast.IfStmt, bool, bool) {
-	branch, ok := cur.(*ast.IfStmt)
+func (s *bindingSearch) interferenceProjections(graph *flow.Graph) ([]ast.Node, bool) {
+	nodes, calls, ok := s.interferenceWriteNodes(graph)
 	if !ok {
-		return nil, false, false
+		return nil, false
 	}
-	if branch.Body == child {
-		return branch, true, true
+	memo := make(map[*ast.CallExpr]*bool)
+	for _, call := range calls {
+		if s.invocationMustWrite(call, s.interfering, memo) {
+			nodes = append(nodes, call)
+		}
 	}
-	if branch.Else == child {
-		return branch, false, true
-	}
-	return nil, false, true
+	return nodes, true
 }
 
-func branchSearchBoundary(cur ast.Node) bool {
-	if controlBoundary(cur) {
-		return true
+func (s *bindingSearch) interferenceWriteNodes(graph *flow.Graph) ([]ast.Node, []*ast.CallExpr, bool) {
+	nodes := make([]ast.Node, 0, len(s.interfering))
+	seen := make(map[*ast.CallExpr]bool)
+	var calls []*ast.CallExpr
+	for _, write := range s.interfering {
+		lit := enclosingFuncLiteral(s.parents, write)
+		if lit == nil || lit == graph.Root() {
+			nodes = append(nodes, write)
+			continue
+		}
+		call, ok := directInvocationProxy(s.parents, write).(*ast.CallExpr)
+		if !ok || invokedLiteral(call) == nil {
+			return nil, nil, false
+		}
+		if !seen[call] {
+			seen[call] = true
+			calls = append(calls, call)
+		}
 	}
-	switch cur.(type) {
-	case *ast.FuncLit, *ast.FuncDecl:
-		return true
-	}
-	return false
+	return nodes, calls, true
 }
 
-func loopWriteCanReenterLaunch(parents map[ast.Node]ast.Node, write, site ast.Node) bool {
+func loopWriteCanReenterLaunch(graph *flow.Graph, info *types.Info, parents map[ast.Node]ast.Node, write, site ast.Node) bool {
 	loop := enclosingLoopStmt(parents, write)
 	if loop == nil {
+		return false
+	}
+	if empty, once := flow.RangeBounds(info, loop); empty || once {
+		return false
+	}
+	if graph != nil && graph.Dominates(site, write) {
+		return false
+	}
+	if !unconditionalWithinLoop(parents, write, loop) {
 		return false
 	}
 	for cur := site; cur != nil; cur = parents[cur] {
@@ -179,11 +203,34 @@ func loopWriteCanReenterLaunch(parents map[ast.Node]ast.Node, write, site ast.No
 	return false
 }
 
-func enclosingLoopStmt(parents map[ast.Node]ast.Node, node ast.Node) ast.Node {
+func unconditionalWithinLoop(parents map[ast.Node]ast.Node, node ast.Node, loop ast.Stmt) bool {
+	for cur := node; cur != loop; {
+		parent := parents[cur]
+		if parent == nil {
+			return false
+		}
+		if parent == loop {
+			return true
+		}
+		if controlBoundary(parent) {
+			return false
+		}
+		block, ok := parent.(*ast.BlockStmt)
+		if ok && !unconditionalBlockPosition(block, cur) {
+			return false
+		}
+		cur = parent
+	}
+	return true
+}
+
+func enclosingLoopStmt(parents map[ast.Node]ast.Node, node ast.Node) ast.Stmt {
 	for cur := parents[node]; cur != nil; cur = parents[cur] {
-		switch cur.(type) {
-		case *ast.ForStmt, *ast.RangeStmt:
-			return cur
+		switch loop := cur.(type) {
+		case *ast.ForStmt:
+			return loop
+		case *ast.RangeStmt:
+			return loop
 		case *ast.FuncDecl, *ast.FuncLit:
 			return nil
 		}
@@ -204,24 +251,14 @@ func (s *bindingSearch) bestCanBypassInterference() bool {
 	if graph == nil || len(s.interfering) == 0 {
 		return false
 	}
-	if writesCoverComplementaryBranches(s.parents, s.interfering) {
+	avoided, ok := s.interferenceProjections(graph)
+	if !ok {
 		return false
 	}
-	if slices.ContainsFunc(s.interfering, func(write ast.Node) bool { return loopWriteCanReenterLaunch(s.parents, write, site) }) {
+	if slices.ContainsFunc(avoided, func(write ast.Node) bool { return loopWriteCanReenterLaunch(graph, s.info, s.parents, write, site) }) {
 		return false
 	}
-	avoided := unavoidableWriteProjections(s.parents, s.interfering)
 	return graph.Reaches(s.best.stmt, site, func(n ast.Node) bool {
 		return slices.ContainsFunc(avoided, func(write ast.Node) bool { return graph.SameNode(n, write) })
 	})
-}
-
-func unavoidableWriteProjections(parents map[ast.Node]ast.Node, writes []ast.Node) []ast.Node {
-	avoided := make([]ast.Node, 0, len(writes))
-	for _, write := range writes {
-		if projection := unavoidableWriteProjection(parents, write); projection != nil {
-			avoided = append(avoided, projection)
-		}
-	}
-	return avoided
 }
