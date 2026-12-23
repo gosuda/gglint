@@ -23,7 +23,7 @@ jobs:
     # Fork pull requests use Depot runners through GitHub Actions.
     if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository
     name: ${{ matrix.check }}
-    runs-on: ${{ matrix.check == 'race' && 'depot-ubuntu-24.04-4' || 'depot-ubuntu-24.04' }}
+    runs-on: depot-ubuntu-24.04
     timeout-minutes: 30
     permissions:
       contents: read
@@ -60,8 +60,6 @@ jobs:
       - name: Race tests and precision corpus
         if: matrix.check == 'race'
         shell: bash
-        env:
-          GOMAXPROCS: "4"
         run: |
           packages=$(go list ./...)
           test_packages=()
@@ -73,7 +71,7 @@ jobs:
           done <<< "$packages"
           # The corpus builds gglint externally: cached test results can miss
           # analyzer changes. Keep compilation caches, but rerun every test.
-          go test -race -count=1 -p 4 -parallel 4 -timeout 15m "${test_packages[@]}"
+          go test -race -count=1 -p 2 -parallel 2 -timeout 15m "${test_packages[@]}"
 
       - name: Vettool race tests
         if: matrix.check == 'vettool'

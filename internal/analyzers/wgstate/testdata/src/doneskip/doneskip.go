@@ -1149,3 +1149,34 @@ func doneskipSafeIncomingParameterDistinctLocal(other *sync.WaitGroup, stop bool
 		w.Done()
 	}(p)
 }
+
+func doneskipReportedConditionalAliasRestore(restore, stop bool) {
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func(w *sync.WaitGroup) {
+		saved := new(sync.WaitGroup)
+		if restore {
+			saved = w
+		}
+		w = saved
+		if stop {
+			return // want "skips w.Done"
+		}
+		w.Done()
+	}(&wg)
+	wg.Wait()
+}
+
+func doneskipReportedParallelWholeFieldAssignment(stop bool) {
+	var wg sync.WaitGroup
+	holder := doneHold{wg: &wg}
+	holder.wg.Add(1)
+	go func(local doneHold) {
+		local.wg, local = new(sync.WaitGroup), doneHold{wg: local.wg}
+		if stop {
+			return // want "skips local.wg.Done"
+		}
+		local.wg.Done()
+	}(holder)
+	holder.wg.Wait()
+}

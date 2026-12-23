@@ -460,3 +460,16 @@ func nestedCapturedPostLaunchWritePreservesWarning() error {
 	p = &b
 	return nil
 }
+
+func directLiteralOuterWriteBeforeNestedLaunch() error {
+	var a, b errgroup.Group
+	p := &a
+	func() { p = &b }()
+	func() {
+		p.Go(func() error {
+			p = &a
+			return p.Wait()
+		})
+	}()
+	return b.Wait()
+}

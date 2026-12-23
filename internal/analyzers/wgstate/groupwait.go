@@ -415,7 +415,14 @@ func (s *bindingSearch) recordUnboundOverlap(stmt ast.Stmt, lhs []ast.Expr) {
 
 func (s *bindingSearch) reachesLaunch(stmt ast.Stmt) bool {
 	if s.outsideGraph(stmt) {
-		return s.outerGraph != nil && s.outerGraph.Reaches(stmt, s.outerSite, nil)
+		if s.outerGraph == nil {
+			return false
+		}
+		if s.outerGraph.Reaches(stmt, s.outerSite, nil) {
+			return true
+		}
+		invocation := directInvocationProxy(s.parents, stmt)
+		return invocation != nil && s.outerGraph.Reaches(invocation, s.outerSite, nil)
 	}
 	if s.graph == nil || s.graph.Reaches(stmt, s.site, nil) {
 		return true
@@ -517,7 +524,14 @@ func (s *bindingSearch) recordUnknown(pos token.Pos) {
 
 func (s *bindingSearch) dominatesLaunch(stmt ast.Stmt) bool {
 	if s.outsideGraph(stmt) {
-		return s.outerGraph != nil && s.outerGraph.Dominates(stmt, s.outerSite)
+		if s.outerGraph == nil {
+			return false
+		}
+		if s.outerGraph.Dominates(stmt, s.outerSite) {
+			return true
+		}
+		invocation := directInvocationProxy(s.parents, stmt)
+		return invocation != nil && s.outerGraph.Dominates(invocation, s.outerSite) && firstTransparentLiteralStatement(s.parents, stmt)
 	}
 	if s.graph != nil {
 		return s.graph.Dominates(stmt, s.site)

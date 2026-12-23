@@ -3,6 +3,7 @@ package wgstate
 import (
 	"go/ast"
 	"go/types"
+	"slices"
 
 	"github.com/gosuda/gglint/internal/flow"
 )
@@ -11,10 +12,17 @@ type receiverFlow struct {
 	info      *types.Info
 	files     []*ast.File
 	lit       *ast.FuncLit
+	graph     *flow.Graph
 	parameter flow.Key
 	actual    groupIdentity
 	current   receiverValue
-	env       map[types.Object]groupIdentity
+	env       map[types.Object]aliasBinding
+	writes    map[types.Object][]*ast.AssignStmt
+}
+
+type aliasBinding struct {
+	identity groupIdentity
+	at       *ast.AssignStmt
 }
 
 type receiverValue struct {
@@ -22,7 +30,7 @@ type receiverValue struct {
 	different bool
 }
 
-func newReceiverFlow(info *types.Info, files []*ast.File, lit *ast.FuncLit, parameter, actual flow.Key) (*receiverFlow, bool) {
+func newReceiverFlow(info *types.Info, files []*ast.File, lit *ast.FuncLit, graph *flow.Graph, parameter, actual flow.Key) (*receiverFlow, bool) {
 	actualIdentity, ok := definedReceiverIdentity(info, files, actual)
 	if !ok {
 		return nil, false
@@ -31,10 +39,12 @@ func newReceiverFlow(info *types.Info, files []*ast.File, lit *ast.FuncLit, para
 		info:      info,
 		files:     files,
 		lit:       lit,
+		graph:     graph,
 		parameter: parameter,
 		actual:    actualIdentity,
 		current:   receiverValue{identity: actualIdentity},
-		env:       make(map[types.Object]groupIdentity),
+		env:       make(map[types.Object]aliasBinding),
+		writes:    aliasWrites(info, lit),
 	}, true
 }
 
@@ -46,13 +56,14 @@ func (f *receiverFlow) applyAssignment(assign *ast.AssignStmt) {
 		return
 	}
 	values, known := f.assignmentValues(assign)
+	writeValues, writeKnown := f.receiverWriteValues(assign, values, known)
 	for i, lhs := range assign.Lhs {
 		key, keyOK := flow.KeyOf(f.info, lhs)
 		if keyOK && overlappingKey(key, f.parameter) {
-			f.applyReceiverWrite(assign, i, key, values[i], known[i])
+			f.applyReceiverWrite(writeValues[i], writeKnown[i])
 			continue
 		}
-		f.rememberAlias(lhs, values[i], known[i])
+		f.rememberAlias(lhs, assign, values[i], known[i])
 	}
 }
 
@@ -60,15 +71,25 @@ func (f *receiverFlow) assignmentValues(assign *ast.AssignStmt) (values []groupI
 	values = make([]groupIdentity, len(assign.Rhs))
 	known = make([]bool, len(assign.Rhs))
 	for i, rhs := range assign.Rhs {
-		values[i], known[i] = f.identity(rhs)
+		values[i], known[i] = f.identity(rhs, assign)
 	}
 	return values, known
 }
 
-func (f *receiverFlow) applyReceiverWrite(assign *ast.AssignStmt, index int, written flow.Key, value groupIdentity, known bool) {
-	if written != f.parameter {
-		value, known = f.projectedIdentity(assign.Rhs[index], written, value, known)
+func (f *receiverFlow) receiverWriteValues(assign *ast.AssignStmt, values []groupIdentity, known []bool) (writeValues []groupIdentity, writeKnown []bool) {
+	writeValues = slices.Clone(values)
+	writeKnown = slices.Clone(known)
+	for i, lhs := range assign.Lhs {
+		written, keyOK := flow.KeyOf(f.info, lhs)
+		if !keyOK || !overlappingKey(written, f.parameter) || written == f.parameter {
+			continue
+		}
+		writeValues[i], writeKnown[i] = f.projectedIdentity(assign.Rhs[i], written, values[i], known[i], assign)
 	}
+	return writeValues, writeKnown
+}
+
+func (f *receiverFlow) applyReceiverWrite(value groupIdentity, known bool) {
 	if !known {
 		f.unknownReceiver()
 		return
@@ -76,7 +97,7 @@ func (f *receiverFlow) applyReceiverWrite(assign *ast.AssignStmt, index int, wri
 	f.current = replacementReceiverValue(value, f.current, f.actual)
 }
 
-func (f *receiverFlow) projectedIdentity(rhs ast.Expr, written flow.Key, value groupIdentity, known bool) (groupIdentity, bool) {
+func (f *receiverFlow) projectedIdentity(rhs ast.Expr, written flow.Key, value groupIdentity, known bool, site ast.Node) (groupIdentity, bool) {
 	path, ok := receiverProjection(written, f.parameter)
 	if !ok {
 		return groupIdentity{}, false
@@ -88,19 +109,39 @@ func (f *receiverFlow) projectedIdentity(rhs ast.Expr, written flow.Key, value g
 	if projected == nil {
 		return groupIdentity{}, false
 	}
-	return f.identity(projected)
+	return f.identity(projected, site)
 }
 
-func (f *receiverFlow) rememberAlias(lhs ast.Expr, value groupIdentity, known bool) {
+func (f *receiverFlow) rememberAlias(lhs ast.Expr, assign *ast.AssignStmt, value groupIdentity, known bool) {
 	obj := assignmentObject(f.info, lhs)
 	if obj == nil {
 		return
 	}
 	if known {
-		f.env[obj] = value
+		f.env[obj] = aliasBinding{identity: value, at: assign}
 		return
 	}
 	delete(f.env, obj)
+}
+
+func aliasWrites(info *types.Info, lit *ast.FuncLit) map[types.Object][]*ast.AssignStmt {
+	writes := make(map[types.Object][]*ast.AssignStmt)
+	ast.Inspect(lit.Body, func(n ast.Node) bool {
+		if _, nested := n.(*ast.FuncLit); nested {
+			return false
+		}
+		assign, ok := n.(*ast.AssignStmt)
+		if !ok {
+			return true
+		}
+		for _, lhs := range assign.Lhs {
+			if obj := assignmentObject(info, lhs); obj != nil {
+				writes[obj] = append(writes[obj], assign)
+			}
+		}
+		return true
+	})
+	return writes
 }
 
 func assignmentObject(info *types.Info, expr ast.Expr) types.Object {
@@ -168,7 +209,7 @@ func localValueIdentity(identity groupIdentity) bool {
 	return pkg == nil || obj.Parent() != pkg.Scope()
 }
 
-func (f *receiverFlow) identity(expr ast.Expr) (groupIdentity, bool) {
+func (f *receiverFlow) identity(expr ast.Expr, site ast.Node) (groupIdentity, bool) {
 	if key, ok := flow.KeyOf(f.info, expr); ok && key == f.parameter {
 		return f.current.identity, true
 	}
@@ -176,19 +217,22 @@ func (f *receiverFlow) identity(expr ast.Expr) (groupIdentity, bool) {
 	if !ok {
 		return assignedReceiverIdentity(f.info, f.files, expr)
 	}
-	if identity, ok := f.identIdentity(id); ok {
+	if identity, ok := f.identIdentity(id, site); ok {
 		return identity, true
 	}
 	return assignedReceiverIdentity(f.info, f.files, expr)
 }
 
-func (f *receiverFlow) identIdentity(id *ast.Ident) (groupIdentity, bool) {
+func (f *receiverFlow) identIdentity(id *ast.Ident, site ast.Node) (groupIdentity, bool) {
 	obj := assignmentObject(f.info, id)
 	if obj == nil {
 		return groupIdentity{}, false
 	}
-	if identity, ok := f.env[obj]; ok {
-		return identity, true
+	if binding, ok := f.env[obj]; ok {
+		if f.aliasStable(obj, binding, site) {
+			return binding.identity, true
+		}
+		return groupIdentity{}, false
 	}
 	if !f.provenParameter(obj, f.actual.key.Root) {
 		return groupIdentity{}, false
@@ -198,6 +242,21 @@ func (f *receiverFlow) identIdentity(id *ast.Ident) (groupIdentity, bool) {
 		return groupIdentity{}, false
 	}
 	return groupIdentity{key: key, class: identityParameter}, true
+}
+
+func (f *receiverFlow) aliasStable(obj types.Object, binding aliasBinding, site ast.Node) bool {
+	for _, write := range f.writes[obj] {
+		if write == binding.at {
+			continue
+		}
+		crossesBinding := func(n ast.Node) bool {
+			return f.graph.SameNode(n, binding.at)
+		}
+		if f.graph.Reaches(write, site, crossesBinding) {
+			return false
+		}
+	}
+	return true
 }
 
 func (f *receiverFlow) provenParameter(obj, local types.Object) bool {
