@@ -30,8 +30,11 @@ func scanPositionedTokenLines(lines []string) [][]positionedContentToken {
 		if !ok {
 			continue
 		}
-		position := fset.Position(pos)
+		position := fset.PositionFor(pos, false)
 		line := position.Line - 1
+		if line < 0 || line >= len(out) {
+			continue
+		}
 		out[line] = append(out[line], positionedContentToken{text: text, line: position.Line, column: position.Column})
 	}
 }
@@ -107,7 +110,7 @@ func appendControlBlock(blocks []controlBlock, fset *token.FileSet, body *ast.Bl
 }
 
 func controlPosition(fset *token.FileSet, pos token.Pos) sourcePosition {
-	position := fset.Position(pos)
+	position := fset.PositionFor(pos, false)
 	return sourcePosition{line: position.Line, column: position.Column}
 }
 

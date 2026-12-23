@@ -155,3 +155,43 @@ func TestOpenBlockContainsUsesControlBraceAfterCompositeLiteral(t *testing.T) {
 		t.Fatalf("composite literal brace closed the control block before the call")
 	}
 }
+
+func TestPositionedTokensAndControlBlocksUsePhysicalLines(t *testing.T) {
+	t.Parallel()
+	lines := []string{
+		"package p",
+		"//line virtual.go:1000",
+		"func f() {",
+		"\tif v {",
+		"\t\tprintln(v)",
+		"\t}",
+		"}",
+	}
+	tokens := scanPositionedTokenLines(lines)
+	if len(tokens[3]) == 0 {
+		t.Fatalf("physical line 4 has no tokens: %#v", tokens)
+	}
+	blocks, ok := parseControlBlocks(lines)
+	if !ok || len(blocks) == 0 {
+		t.Fatalf("control blocks did not parse: %v %v", blocks, ok)
+	}
+	if blocks[len(blocks)-1].start.line != 4 {
+		t.Fatalf("inner control start line = %d, want physical line 4", blocks[len(blocks)-1].start.line)
+	}
+}
+
+func TestTokenSubsequenceBoundsFailedSearch(t *testing.T) {
+	t.Parallel()
+	needles := make([]string, 30)
+	for i := range needles {
+		needles[i] = "x"
+	}
+	needles[len(needles)-1] = "missing"
+	haystack := make([]string, 80)
+	for i := range haystack {
+		haystack[i] = "x"
+	}
+	if spans := tokenSubsequenceSpans(needles, haystack); len(spans) != 0 {
+		t.Fatalf("impossible subsequence matched %d spans", len(spans))
+	}
+}

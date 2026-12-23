@@ -494,7 +494,7 @@ func tokenSubsequenceSpans(needles, haystack []string) []tokenSeqRange {
 		return nil
 	}
 	var out []tokenSeqRange
-	search := subsequenceSearch{needles: needles, haystack: haystack, limit: 64}
+	search := &subsequenceSearch{needles: needles, haystack: haystack, limit: 64, work: subsequenceWorkBudget(len(needles), len(haystack))}
 	for start, token := range haystack {
 		if tokenTextsMatch(token, needles[0]) {
 			out = appendSubsequenceAt(out, start, search)
@@ -507,9 +507,21 @@ type subsequenceSearch struct {
 	needles  []string
 	haystack []string
 	limit    int
+	work     int
 }
 
-func appendSubsequenceAt(out []tokenSeqRange, start int, search subsequenceSearch) []tokenSeqRange {
+func subsequenceWorkBudget(needles, haystack int) int {
+	budget := needles * haystack * 4
+	if budget < 64 {
+		return 64
+	}
+	if budget > 16384 {
+		return 16384
+	}
+	return budget
+}
+
+func appendSubsequenceAt(out []tokenSeqRange, start int, search *subsequenceSearch) []tokenSeqRange {
 	if len(search.needles) == 1 {
 		return append(out, tokenSeqRange{start: start, end: start + 1})
 	}
@@ -519,14 +531,15 @@ func appendSubsequenceAt(out []tokenSeqRange, start int, search subsequenceSearc
 	return appendSubsequenceTail(out, search, start, 2, start+2)
 }
 
-func appendSubsequenceTail(out []tokenSeqRange, search subsequenceSearch, start, needleAt, tokenAt int) []tokenSeqRange {
+func appendSubsequenceTail(out []tokenSeqRange, search *subsequenceSearch, start, needleAt, tokenAt int) []tokenSeqRange {
 	if len(out) >= search.limit {
 		return out
 	}
 	if needleAt == len(search.needles) {
 		return append(out, tokenSeqRange{start: start, end: tokenAt})
 	}
-	for at := tokenAt; at < len(search.haystack) && len(out) < search.limit; at++ {
+	for at := tokenAt; at < len(search.haystack) && len(out) < search.limit && search.work > 0; at++ {
+		search.work--
 		if tokenTextsMatch(search.haystack[at], search.needles[needleAt]) {
 			out = appendSubsequenceTail(out, search, start, needleAt+1, at+1)
 		}
