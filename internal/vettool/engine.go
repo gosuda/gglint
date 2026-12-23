@@ -8,12 +8,14 @@ import (
 	"os"
 	"path/filepath"
 	"runtime/debug"
+	"slices"
 	"strings"
 	"sync"
 
 	"golang.org/x/tools/go/analysis"
 
 	"github.com/gosuda/gglint/internal/config"
+	"github.com/gosuda/gglint/internal/finding"
 	"github.com/gosuda/gglint/internal/rules"
 )
 
@@ -49,6 +51,7 @@ const (
 type fileState struct {
 	generated  bool
 	directives []*directive
+	err        error
 }
 
 func newEngine(cfg config.Config) (*engine, []rules.Rule, error) {
@@ -79,7 +82,7 @@ func names(rs []rules.Rule) map[string]bool {
 	return out
 }
 
-func (e *engine) analyzers(selected []rules.Rule) []*analysis.Analyzer {
+func (e *engine) analyzers(selected []rules.Rule, factsOnly bool) []*analysis.Analyzer {
 	var out []*analysis.Analyzer
 	for _, r := range selected {
 		if r.Build == nil {
@@ -87,31 +90,36 @@ func (e *engine) analyzers(selected []rules.Rule) []*analysis.Analyzer {
 		}
 		built := r.Build(e.cfg)
 		for _, a := range built {
-			out = append(out, e.adopt(r, a, len(built)))
+			wrapped := *a
+			wrapped.Name = rules.AnalyzerName(r, a, len(built))
+			if !factsOnly {
+				check := ""
+				if len(built) > 1 {
+					check = a.Name
+				}
+				e.filterReports(&wrapped, r, check)
+			}
+			out = append(out, &wrapped)
 		}
 	}
 	return out
 }
 
-func (e *engine) adopt(r rules.Rule, a *analysis.Analyzer, siblings int) *analysis.Analyzer {
-	check := ""
-	if siblings > 1 {
-		check = a.Name
-	}
-	wrapped := *a
-	wrapped.Name = rules.AnalyzerName(r, a, siblings)
+func (e *engine) filterReports(a *analysis.Analyzer, r rules.Rule, check string) {
 	run := a.Run
-	wrapped.Run = func(pass *analysis.Pass) (any, error) {
+	a.Run = func(pass *analysis.Pass) (any, error) {
+		if err := e.checkSources(pass); err != nil {
+			return nil, err
+		}
 		filtered := *pass
 		filtered.ReadFile = func(name string) ([]byte, error) { return e.source(pass, name) }
 		filtered.Report = func(d analysis.Diagnostic) {
 			if e.keep(pass, r, check, d) {
-				pass.Report(d)
+				pass.Report(withPhysicalPosition(pass, d))
 			}
 		}
 		return run(&filtered)
 	}
-	return &wrapped
 }
 
 func reportPanics(analyzers []*analysis.Analyzer) []*analysis.Analyzer {
@@ -130,6 +138,18 @@ func reportPanics(analyzers []*analysis.Analyzer) []*analysis.Analyzer {
 		out[i] = &wrapped
 	}
 	return out
+}
+
+func withPhysicalPosition(pass *analysis.Pass, d analysis.Diagnostic) analysis.Diagnostic {
+	physical := pass.Fset.PositionFor(d.Pos, false)
+	if !physical.IsValid() || physical == pass.Fset.Position(d.Pos) {
+		return d
+	}
+	d.Related = append(slices.Clone(d.Related), analysis.RelatedInformation{
+		Pos:     d.Pos,
+		Message: finding.EncodePhysicalPosition(finding.Position{Path: physical.Filename, Line: physical.Line, Column: physical.Column}),
+	})
+	return d
 }
 
 func (e *engine) keep(pass *analysis.Pass, r rules.Rule, check string, d analysis.Diagnostic) bool {
@@ -200,6 +220,9 @@ func (e *engine) fileAdmit(pass *analysis.Pass, r rules.Rule, check string, d an
 		return true, ""
 	}
 	state := e.stateOf(pass, file)
+	if state.err != nil {
+		return false, ""
+	}
 	if state.generated {
 		return false, refuseGen
 	}
@@ -360,11 +383,33 @@ func (e *engine) stateOnce(pass *analysis.Pass, file *ast.File) func() *fileStat
 	return state
 }
 
+// Report cannot return an error. Check the shared source state before any
+// analyzer can publish a diagnostic or a suggested edit for this unit.
+func (e *engine) checkSources(pass *analysis.Pass) error {
+	for _, file := range pass.Files {
+		if err := e.stateOf(pass, file).err; err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (e *engine) scan(pass *analysis.Pass, file *ast.File) *fileState {
 	state := &fileState{generated: ast.IsGenerated(file)}
-	if src, err := e.source(pass, pass.Fset.File(file.FileStart).Name()); err == nil {
-		state.directives = collectDirectives(pass.Fset, file, src)
+	if state.generated {
+		return state
 	}
+	tf := pass.Fset.File(file.FileStart)
+	src, err := e.source(pass, tf.Name())
+	if err != nil {
+		state.err = fmt.Errorf("read directives in %s: %w", tf.Name(), err)
+		return state
+	}
+	if len(src) != tf.Size() {
+		state.err = fmt.Errorf("read directives in %s: parsed %d bytes, read %d", tf.Name(), tf.Size(), len(src))
+		return state
+	}
+	state.directives, state.err = collectDirectives(pass.Fset, file, src)
 	return state
 }
 

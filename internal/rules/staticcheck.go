@@ -1,7 +1,6 @@
 package rules
 
 import (
-	"slices"
 	"strings"
 
 	"golang.org/x/tools/go/analysis"
@@ -21,11 +20,10 @@ func staticcheckRules() []Rule {
 }
 
 func buildStaticcheck(cfg config.Config) []*analysis.Analyzer {
-	excluded := staticcheckExcluded(cfg.Mode)
 	var selected []*analysis.Analyzer
 	for _, a := range staticcheck.Analyzers {
 		name := a.Analyzer.Name
-		if strings.TrimRight(name, "0123456789") == "SA" && !slices.Contains(excluded, name) {
+		if strings.TrimRight(name, "0123456789") == "SA" && name != "SA4006" && !CheckDisabledByMode("staticcheck", name, cfg.Mode) {
 			selected = append(selected, a.Analyzer)
 		}
 	}
@@ -40,9 +38,8 @@ func buildGosimple(config.Config) []*analysis.Analyzer {
 	return selected
 }
 
-func staticcheckExcluded(m config.Mode) []string {
-	if m == config.Basic {
-		return strings.Fields("SA1019 SA4006")
-	}
-	return strings.Fields("SA4006")
+// CheckDisabledByMode identifies a check available only in higher modes.
+// Removed and misspelled checks still need unused directive diagnostics.
+func CheckDisabledByMode(rule, check string, mode config.Mode) bool {
+	return rule == "staticcheck" && check == "SA1019" && mode == config.Basic
 }

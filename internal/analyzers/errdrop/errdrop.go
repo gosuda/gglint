@@ -4,6 +4,7 @@ import (
 	"go/ast"
 	"go/token"
 	"go/types"
+	"strings"
 
 	"golang.org/x/tools/go/analysis"
 	"golang.org/x/tools/go/analysis/passes/ctrlflow"
@@ -110,6 +111,11 @@ func resultTypes(info *types.Info, call *ast.CallExpr) []types.Type {
 		out[i] = tuple.At(i).Type()
 	}
 	return out
+}
+
+func discardAssignment(info *types.Info, call *ast.CallExpr) string {
+	n := len(resultTypes(info, call))
+	return strings.Repeat("_, ", n-1) + "_ = " + types.ExprString(call.Fun) + "(...)"
 }
 
 func isBlank(e ast.Expr) bool {

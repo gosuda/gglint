@@ -7,6 +7,7 @@ import (
 	"io"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/gosuda/gglint/internal/config"
@@ -59,9 +60,9 @@ func writeText(w io.Writer, fs []finding.Finding) error {
 
 func appendFindings(b []byte, fs []finding.Finding, detailSep string) []byte {
 	for _, f := range fs {
-		b = fmt.Appendf(b, "%s:%d:%d: %s [%s]", f.Pos.Path, f.Pos.Line, max(f.Pos.Column, 1), oneLine(f.Message), f.Token())
+		b = fmt.Appendf(b, "%s:%d:%d: %s [%s]", field(f.Pos.Path), f.Pos.Line, max(f.Pos.Column, 1), oneLine(f.Message), f.Token())
 		for _, r := range f.Related {
-			b = fmt.Appendf(b, "%srelated: %s:%d:%d: %s", detailSep, r.Path, r.Line, max(r.Column, 1), oneLine(r.Message))
+			b = fmt.Appendf(b, "%srelated: %s:%d:%d: %s", detailSep, field(r.Path), r.Line, max(r.Column, 1), oneLine(r.Message))
 		}
 		messages := fixMessages(f)
 		for _, message := range messages {
@@ -76,7 +77,16 @@ func appendFindings(b []byte, fs []finding.Finding, detailSep string) []byte {
 }
 
 func oneLine(message string) string {
-	return strings.Join(strings.FieldsFunc(message, isLineBreak), " ")
+	return field(strings.Join(strings.FieldsFunc(message, isLineBreak), " "))
+}
+
+// Keep tabs and newlines reserved for record structure. Ordinary paths,
+// including Windows backslashes, retain their original spelling.
+func field(s string) string {
+	if strings.ContainsAny(s, "\t\r\n") {
+		return strconv.Quote(s)
+	}
+	return s
 }
 
 func isLineBreak(r rune) bool {

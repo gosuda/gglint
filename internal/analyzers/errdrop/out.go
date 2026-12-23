@@ -152,7 +152,7 @@ func checkOneOutSite(pass *analysis.Pass, cur inspector.Cursor, memo *outMemo, f
 		return
 	}
 	callee := types.ExprString(call.Fun)
-	pass.Reportf(call.Pos(), "%s is read after the error of %s is dropped, and it may hold partial results when the call fails: check the error, or write _ = %s(...) to state that partial results are intended", xname, callee, callee)
+	pass.Reportf(call.Pos(), "%s is read after the error of %s is dropped, and it may hold partial results when the call fails: check the error, or write %s to state that partial results are intended", xname, callee, discardAssignment(pass.TypesInfo, call))
 	reported[call.Pos()] = true
 }
 
