@@ -13,6 +13,7 @@ import (
 	"golang.org/x/tools/go/packages"
 
 	"github.com/gosuda/gglint/internal/analyzers/resstate"
+	"github.com/gosuda/gglint/internal/analyzertest"
 )
 
 type modelProg struct {
@@ -194,7 +195,7 @@ func modelWrite(t *testing.T, dir, src string) {
 func modelLoad(t *testing.T, dir string) []*packages.Package {
 	t.Helper()
 	cfg := &packages.Config{
-		Mode: packages.LoadAllSyntax,
+		Mode: packages.LoadSyntax,
 		Dir:  dir,
 		Env: append(os.Environ(),
 			"GO111MODULE=on",
@@ -219,7 +220,7 @@ func modelLoad(t *testing.T, dir string) []*packages.Package {
 
 func modelActual(t *testing.T, pkgs []*packages.Package, progs []modelProg) []map[int]bool {
 	t.Helper()
-	graph, err := checker.Analyze([]*analysis.Analyzer{resstate.Analyzers()[0]}, pkgs, nil)
+	graph, err := checker.Analyze([]*analysis.Analyzer{resstate.Analyzers()[0]}, analyzertest.RootOnlyPackages(pkgs), nil)
 	if err != nil {
 		t.Fatalf("analyze: %v", err)
 	}

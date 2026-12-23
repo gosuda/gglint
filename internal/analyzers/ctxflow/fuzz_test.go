@@ -10,6 +10,7 @@ import (
 	"golang.org/x/tools/go/packages"
 
 	"github.com/gosuda/gglint/internal/analyzers/ctxflow"
+	"github.com/gosuda/gglint/internal/analyzertest"
 )
 
 func fuzzOps(data []byte) []int {
@@ -79,7 +80,7 @@ func fuzzAnalyze(t *testing.T, pkgs []*packages.Package) *checker.Graph {
 				t.Fatalf("analyze panic: %v", r)
 			}
 		}()
-		graph, err = checker.Analyze(ctxflow.Analyzers(), pkgs, nil)
+		graph, err = checker.Analyze(ctxflow.Analyzers(), analyzertest.RootOnlyPackages(pkgs), nil)
 	}()
 	if err != nil {
 		t.Fatalf("analyze: %v", err)
@@ -92,7 +93,7 @@ func fuzzCheck(t *testing.T, dir string) {
 	cfg := &packages.Config{
 		Context: t.Context(),
 		Dir:     dir,
-		Mode:    packages.NeedName | packages.NeedFiles | packages.NeedCompiledGoFiles | packages.NeedImports | packages.NeedDeps | packages.NeedTypes | packages.NeedSyntax | packages.NeedTypesInfo | packages.NeedTypesSizes | packages.NeedModule,
+		Mode:    packages.NeedName | packages.NeedFiles | packages.NeedCompiledGoFiles | packages.NeedImports | packages.NeedTypes | packages.NeedSyntax | packages.NeedTypesInfo | packages.NeedTypesSizes | packages.NeedModule,
 		Env:     append(os.Environ(), "GO111MODULE=on", "GOFLAGS=-mod=mod", "GOWORK=off", "GOPROXY=off", "GOTOOLCHAIN=local"),
 	}
 	pkgs, err := packages.Load(cfg, ".")

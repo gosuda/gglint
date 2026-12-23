@@ -12,6 +12,7 @@ import (
 	"golang.org/x/tools/go/packages"
 
 	"github.com/gosuda/gglint/internal/analyzers/lockstate"
+	"github.com/gosuda/gglint/internal/analyzertest"
 )
 
 type modKind uint8
@@ -329,7 +330,7 @@ func loadModelPkg(t *testing.T, src string) *packages.Package {
 	cfg := &packages.Config{
 		Dir: dir,
 		Mode: packages.NeedName | packages.NeedFiles | packages.NeedCompiledGoFiles | packages.NeedImports |
-			packages.NeedDeps | packages.NeedTypes | packages.NeedSyntax | packages.NeedTypesInfo |
+			packages.NeedTypes | packages.NeedSyntax | packages.NeedTypesInfo |
 			packages.NeedTypesSizes | packages.NeedModule,
 		Env: append(os.Environ(), "GO111MODULE=on", "GOFLAGS=-mod=mod", "GOWORK=off", "GOPROXY=off", "GOTOOLCHAIN=local"),
 	}
@@ -364,7 +365,7 @@ func actualModelSets(pkg *packages.Package, lp, ls map[int]int) (pairGot, upGot 
 	pairGot = map[int]map[int]bool{}
 	upGot = map[int]map[int]bool{}
 	other = nil
-	graph, err := checker.Analyze(lockstate.Analyzers(), []*packages.Package{pkg}, nil)
+	graph, err := checker.Analyze(lockstate.Analyzers(), analyzertest.RootOnlyPackages([]*packages.Package{pkg}), nil)
 	if err != nil {
 		return pairGot, upGot, []string{err.Error()}
 	}

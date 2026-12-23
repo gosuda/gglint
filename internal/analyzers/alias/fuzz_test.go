@@ -10,6 +10,7 @@ import (
 	"golang.org/x/tools/go/packages"
 
 	"github.com/gosuda/gglint/internal/analyzers/alias"
+	"github.com/gosuda/gglint/internal/analyzertest"
 )
 
 func FuzzNoPanic(f *testing.F) {
@@ -33,7 +34,7 @@ func FuzzNoPanic(f *testing.F) {
 		cfg := &packages.Config{
 			Dir: dir,
 			Mode: packages.NeedName | packages.NeedFiles | packages.NeedCompiledGoFiles | packages.NeedImports |
-				packages.NeedDeps | packages.NeedTypes | packages.NeedSyntax | packages.NeedTypesInfo |
+				packages.NeedTypes | packages.NeedSyntax | packages.NeedTypesInfo |
 				packages.NeedTypesSizes | packages.NeedModule,
 			Env: append(os.Environ(), "GO111MODULE=on", "GOFLAGS=-mod=mod", "GOWORK=off", "GOPROXY=off", "GOTOOLCHAIN=local"),
 		}
@@ -44,7 +45,7 @@ func FuzzNoPanic(f *testing.F) {
 		if len(pkgs) != 1 {
 			t.Fatalf("want one package, got %d", len(pkgs))
 		}
-		graph, err := checker.Analyze(alias.Analyzers(), pkgs, nil)
+		graph, err := checker.Analyze(alias.Analyzers(), analyzertest.RootOnlyPackages(pkgs), nil)
 		if err != nil {
 			t.Fatalf("analyze: %v", err)
 		}

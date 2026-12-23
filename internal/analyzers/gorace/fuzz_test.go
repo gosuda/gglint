@@ -10,6 +10,7 @@ import (
 	"golang.org/x/tools/go/packages"
 
 	"github.com/gosuda/gglint/internal/analyzers/gorace"
+	"github.com/gosuda/gglint/internal/analyzertest"
 )
 
 func stmtFor(v byte) string {
@@ -53,7 +54,7 @@ func loadFuzz(t *testing.T, src string) *packages.Package {
 	cfg := &packages.Config{
 		Context: t.Context(),
 		Dir:     dir,
-		Mode:    packages.NeedName | packages.NeedFiles | packages.NeedCompiledGoFiles | packages.NeedImports | packages.NeedDeps | packages.NeedTypes | packages.NeedSyntax | packages.NeedTypesInfo | packages.NeedTypesSizes | packages.NeedModule,
+		Mode:    packages.NeedName | packages.NeedFiles | packages.NeedCompiledGoFiles | packages.NeedImports | packages.NeedTypes | packages.NeedSyntax | packages.NeedTypesInfo | packages.NeedTypesSizes | packages.NeedModule,
 		Env:     append(os.Environ(), "GO111MODULE=on", "GOFLAGS=-mod=mod", "GOWORK=off", "GOPROXY=off", "GOTOOLCHAIN=local"),
 	}
 	pkgs, err := packages.Load(cfg, ".")
@@ -71,7 +72,7 @@ func loadFuzz(t *testing.T, src string) *packages.Package {
 
 func checkSilent(t *testing.T, pkg *packages.Package) {
 	t.Helper()
-	graph, err := checker.Analyze(gorace.Analyzers(), []*packages.Package{pkg}, nil)
+	graph, err := checker.Analyze(gorace.Analyzers(), analyzertest.RootOnlyPackages([]*packages.Package{pkg}), nil)
 	if err != nil {
 		t.Fatalf("analyze: %v", err)
 	}

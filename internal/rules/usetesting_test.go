@@ -11,6 +11,7 @@ import (
 	"golang.org/x/tools/go/analysis/checker"
 	"golang.org/x/tools/go/packages"
 
+	"github.com/gosuda/gglint/internal/analyzertest"
 	"github.com/gosuda/gglint/internal/config"
 	"github.com/gosuda/gglint/internal/rules"
 )
@@ -37,7 +38,7 @@ func analyzeUsetestingSrc(t *testing.T, src string) []analysis.Diagnostic {
 
 func analyzeUsetestingPkg(t *testing.T, pkg *packages.Package) []analysis.Diagnostic {
 	t.Helper()
-	graph, err := checker.Analyze([]*analysis.Analyzer{buildUsetestingAnalyzer(t)}, []*packages.Package{pkg}, nil)
+	graph, err := checker.Analyze([]*analysis.Analyzer{buildUsetestingAnalyzer(t)}, analyzertest.RootOnlyPackages([]*packages.Package{pkg}), nil)
 	if err != nil {
 		t.Fatalf("analyze: %v", err)
 	}
@@ -65,7 +66,7 @@ func loadUsetestingPackage(t *testing.T, dir string) *packages.Package {
 	cfg := &packages.Config{
 		Context: t.Context(),
 		Dir:     dir,
-		Mode:    packages.NeedName | packages.NeedFiles | packages.NeedCompiledGoFiles | packages.NeedImports | packages.NeedDeps | packages.NeedTypes | packages.NeedSyntax | packages.NeedTypesInfo | packages.NeedTypesSizes | packages.NeedModule,
+		Mode:    packages.NeedName | packages.NeedFiles | packages.NeedCompiledGoFiles | packages.NeedImports | packages.NeedTypes | packages.NeedSyntax | packages.NeedTypesInfo | packages.NeedTypesSizes | packages.NeedModule,
 		Env:     append(os.Environ(), "GO111MODULE=on", "GOFLAGS=-mod=mod", "GOWORK=off", "GOPROXY=off", "GOTOOLCHAIN=local"),
 	}
 	pkgs, err := packages.Load(cfg, ".")

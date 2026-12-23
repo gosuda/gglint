@@ -10,6 +10,7 @@ import (
 	"golang.org/x/tools/go/packages"
 
 	"github.com/gosuda/gglint/internal/analyzers/resstate"
+	"github.com/gosuda/gglint/internal/analyzertest"
 )
 
 func resDecode(data []byte) []int {
@@ -62,7 +63,7 @@ func resWrite(t *testing.T, dir, src string) {
 func resLoad(t *testing.T, dir string) []*packages.Package {
 	t.Helper()
 	cfg := &packages.Config{
-		Mode: packages.LoadAllSyntax,
+		Mode: packages.LoadSyntax,
 		Dir:  dir,
 		Env: append(os.Environ(),
 			"GO111MODULE=on",
@@ -98,7 +99,7 @@ func resCheck(t *testing.T, src string) {
 				t.Fatalf("analyze panic: %v", r)
 			}
 		}()
-		graph, err = checker.Analyze(resstate.Analyzers(), pkgs, nil)
+		graph, err = checker.Analyze(resstate.Analyzers(), analyzertest.RootOnlyPackages(pkgs), nil)
 	}()
 	if err != nil {
 		t.Fatalf("analyze: %v", err)

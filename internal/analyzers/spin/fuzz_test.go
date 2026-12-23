@@ -10,6 +10,7 @@ import (
 	"golang.org/x/tools/go/packages"
 
 	"github.com/gosuda/gglint/internal/analyzers/spin"
+	"github.com/gosuda/gglint/internal/analyzertest"
 )
 
 func fuzzLoop(b byte) string {
@@ -56,7 +57,7 @@ func checkFuzzShapes(t *testing.T, data []byte) {
 	cfg := &packages.Config{
 		Dir: dir,
 		Mode: packages.NeedName | packages.NeedFiles | packages.NeedCompiledGoFiles | packages.NeedImports |
-			packages.NeedDeps | packages.NeedTypes | packages.NeedSyntax | packages.NeedTypesInfo | packages.NeedTypesSizes,
+			packages.NeedTypes | packages.NeedSyntax | packages.NeedTypesInfo | packages.NeedTypesSizes,
 		Env: append(os.Environ(), "GO111MODULE=on", "GOFLAGS=-mod=mod", "GOWORK=off", "GOPROXY=off", "GOTOOLCHAIN=local"),
 	}
 	pkgs, err := packages.Load(cfg, ".")
@@ -66,7 +67,7 @@ func checkFuzzShapes(t *testing.T, data []byte) {
 	if len(pkgs) != 1 {
 		t.Fatalf("want one package, got %d", len(pkgs))
 	}
-	graph, err := checker.Analyze(spin.Analyzers(), []*packages.Package{pkgs[0]}, nil)
+	graph, err := checker.Analyze(spin.Analyzers(), analyzertest.RootOnlyPackages([]*packages.Package{pkgs[0]}), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
