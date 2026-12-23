@@ -207,3 +207,15 @@ func sameReceiverSeparateLoops() {
 		defer mu.Unlock() // want "the deferred unlock runs at function exit"
 	}
 }
+
+func outerInitializerInnerBreak(n int) {
+	var mu sync.Mutex
+	p := &mu
+	for p = &mu; n > 0; n-- {
+		for range 2 {
+			p.Lock()
+			defer p.Unlock() // want "the deferred unlock runs at function exit"
+			break
+		}
+	}
+}

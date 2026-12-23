@@ -293,7 +293,7 @@ func spawnSetupReaches(pass *analysis.Pass, fn, site ast.Node, key flow.Key) ([]
 	search := setupSearch{info: pass.TypesInfo, graph: graph, site: site, key: key, root: fn}
 	ast.Inspect(fn, search.visit)
 	calls := slices.DeleteFunc(slices.Clone(search.calls), func(add *ast.CallExpr) bool {
-		return receiverReplacedBeforeSpawn(replacementCheck{info: pass.TypesInfo, files: pass.Files, graph: graph, site: site, key: key, add: add}, fn)
+		return receiverReplacedBeforeSpawn(replacementCheck{pass: pass, info: pass.TypesInfo, files: pass.Files, graph: graph, site: site, key: key, add: add}, fn)
 	})
 	return calls, len(calls) != 0
 }

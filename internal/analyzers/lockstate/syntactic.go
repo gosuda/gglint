@@ -420,13 +420,8 @@ func directFreshReplacement(info *types.Info, st ast.Stmt, key flow.Key) bool {
 }
 
 func headerDeclares(info *types.Info, loop ast.Node, key flow.Key) bool {
-	switch n := loop.(type) {
-	case *ast.RangeStmt:
-		return declaresRoot(info, n.Key, key) || declaresRoot(info, n.Value, key)
-	case *ast.ForStmt:
-		return initDeclaresRoot(info, n.Init, key)
-	}
-	return false
+	n, ok := loop.(*ast.RangeStmt)
+	return ok && (declaresRoot(info, n.Key, key) || declaresRoot(info, n.Value, key))
 }
 
 func declaresRoot(info *types.Info, e ast.Expr, key flow.Key) bool {
@@ -438,38 +433,6 @@ func declaresRoot(info *types.Info, e ast.Expr, key flow.Key) bool {
 		return v == key.Root
 	}
 	return info.Uses[id] == key.Root
-}
-
-func initDeclaresRoot(info *types.Info, init ast.Stmt, key flow.Key) bool {
-	switch n := init.(type) {
-	case *ast.AssignStmt:
-		return lhsDeclaresRoot(info, n.Lhs, key)
-	case *ast.DeclStmt:
-		return declDeclaresRoot(info, n.Decl, key)
-	}
-	return false
-}
-
-func lhsDeclaresRoot(info *types.Info, lhs []ast.Expr, key flow.Key) bool {
-	for _, e := range lhs {
-		if declaresRoot(info, e, key) {
-			return true
-		}
-	}
-	return false
-}
-
-func declDeclaresRoot(info *types.Info, d ast.Decl, key flow.Key) bool {
-	gd, ok := d.(*ast.GenDecl)
-	if !ok {
-		return false
-	}
-	for _, spec := range gd.Specs {
-		if vs, ok := spec.(*ast.ValueSpec); ok && lhsDeclaresRoot(info, identExprs(vs.Names), key) {
-			return true
-		}
-	}
-	return false
 }
 
 func identExprs(ids []*ast.Ident) []ast.Expr {

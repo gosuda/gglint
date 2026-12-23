@@ -286,35 +286,40 @@ type bindingValue struct {
 // launch. A write that can intervene without dominating the launch makes the
 // receiver unknown rather than letting an old initializer stand in for it.
 func reachingBinding(pass *analysis.Pass, fn ast.Node, root types.Object, site ast.Node) (ast.Expr, bool) {
-	return searchBinding(pass.TypesInfo, pass.Files, flow.NewGraph(pass, fn), root, site)
+	return searchBinding(pass, pass.TypesInfo, pass.Files, flow.NewGraph(pass, fn), root, site)
 }
 
-func searchBinding(info *types.Info, files []*ast.File, graph *flow.Graph, root types.Object, site ast.Node) (ast.Expr, bool) {
-	return searchBindingKey(info, files, graph, flow.Key{Root: root}, site)
+func searchBinding(pass *analysis.Pass, info *types.Info, files []*ast.File, graph *flow.Graph, root types.Object, site ast.Node) (ast.Expr, bool) {
+	return searchBindingKey(pass, info, files, graph, flow.Key{Root: root}, site)
 }
 
-func searchBindingKey(info *types.Info, files []*ast.File, graph *flow.Graph, key flow.Key, site ast.Node) (ast.Expr, bool) {
+func searchBindingKey(pass *analysis.Pass, info *types.Info, files []*ast.File, graph *flow.Graph, key flow.Key, site ast.Node) (ast.Expr, bool) {
 	file := fileAt(files, site.Pos())
 	if file == nil {
 		return nil, true
 	}
 	search := bindingSearch{
+		pass:    pass,
 		info:    info,
 		key:     key,
 		parents: parentMap(file),
 		graph:   graph,
 		site:    site,
 	}
+	search.outerGraph, search.outerSite = outerInvocationGraph(pass, search.parents, graph)
 	ast.Inspect(file, search.visit)
 	return search.result()
 }
 
 type bindingSearch struct {
+	pass         *analysis.Pass
 	info         *types.Info
 	key          flow.Key
 	parents      map[ast.Node]ast.Node
 	graph        *flow.Graph
+	outerGraph   *flow.Graph
 	site         ast.Node
+	outerSite    ast.Node
 	best         *bindingValue
 	uncertain    bool
 	uncertainPos token.Pos
@@ -356,7 +361,7 @@ func directlyFreshAllocation(info *types.Info, rhs ast.Expr) bool {
 }
 
 func (s *bindingSearch) collect(stmt ast.Stmt, lhs, rhs []ast.Expr) {
-	if stmt.Pos() >= s.site.Pos() || expressionsContain(rhs, s.site) {
+	if expressionsContain(rhs, s.site) {
 		return
 	}
 	value := boundKeyRHS(s.info, lhs, rhs, s.key)
@@ -408,8 +413,7 @@ func (s *bindingSearch) recordUnboundOverlap(stmt ast.Stmt, lhs []ast.Expr) {
 
 func (s *bindingSearch) reachesLaunch(stmt ast.Stmt) bool {
 	if s.outsideGraph(stmt) {
-		invocation := s.launchInvocationProxy()
-		return invocation != nil && statementDominates(s.parents, stmt, invocation)
+		return s.outerGraph != nil && s.outerGraph.Reaches(stmt, s.outerSite, nil)
 	}
 	if s.graph == nil || s.graph.Reaches(stmt, s.site, nil) {
 		return true
@@ -418,15 +422,37 @@ func (s *bindingSearch) reachesLaunch(stmt ast.Stmt) bool {
 	return invocation != nil && s.graph.Reaches(invocation, s.site, nil)
 }
 
-func (s *bindingSearch) launchInvocationProxy() ast.Node {
-	if s.graph == nil {
-		return nil
+func outerInvocationGraph(pass *analysis.Pass, parents map[ast.Node]ast.Node, graph *flow.Graph) (*flow.Graph, ast.Node) {
+	if pass == nil || graph == nil {
+		return nil, nil
 	}
-	lit, ok := s.graph.Root().(*ast.FuncLit)
+	lit, ok := graph.Root().(*ast.FuncLit)
 	if !ok || lit.Body == nil {
-		return nil
+		return nil, nil
 	}
-	return directInvocationProxy(s.parents, lit.Body)
+	invocation := directInvocationProxy(parents, lit.Body)
+	if invocation == nil {
+		return nil, nil
+	}
+	owner := enclosingFunction(parents, invocation)
+	if owner == nil || owner == lit {
+		return nil, nil
+	}
+	outer := flow.NewGraph(pass, owner)
+	if outer == nil {
+		return nil, nil
+	}
+	return outer, invocation
+}
+
+func enclosingFunction(parents map[ast.Node]ast.Node, node ast.Node) ast.Node {
+	for cur := parents[node]; cur != nil; cur = parents[cur] {
+		switch cur.(type) {
+		case *ast.FuncDecl, *ast.FuncLit:
+			return cur
+		}
+	}
+	return nil
 }
 
 func directInvocationProxy(parents map[ast.Node]ast.Node, node ast.Node) ast.Node {
@@ -489,8 +515,7 @@ func (s *bindingSearch) recordUnknown(pos token.Pos) {
 
 func (s *bindingSearch) dominatesLaunch(stmt ast.Stmt) bool {
 	if s.outsideGraph(stmt) {
-		invocation := s.launchInvocationProxy()
-		return invocation != nil && statementDominates(s.parents, stmt, invocation)
+		return s.outerGraph != nil && s.outerGraph.Dominates(stmt, s.outerSite)
 	}
 	if s.graph != nil {
 		return s.graph.Dominates(stmt, s.site)

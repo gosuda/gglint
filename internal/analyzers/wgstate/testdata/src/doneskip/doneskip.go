@@ -1042,3 +1042,33 @@ func doneskipReportedCopiedWholeCallbackSameGroup(stop bool) {
 	}(holder)
 	wg.Wait()
 }
+
+func doneskipSafeZeroValueOriginalDeferred(stop bool) {
+	var a, b sync.WaitGroup
+	a.Add(1)
+	go func(w *sync.WaitGroup) {
+		defer a.Done()
+		w = &b
+		if stop {
+			return
+		}
+		w.Add(1)
+		w.Done()
+	}(&a)
+	a.Wait()
+}
+
+func doneskipSafeZeroValueCompletedReplacement(stop bool) {
+	var wg, other sync.WaitGroup
+	wg.Add(1)
+	wg.Done()
+	go func(w *sync.WaitGroup) {
+		if stop {
+			return
+		}
+		w = &other
+		w.Add(1)
+		w.Done()
+	}(&wg)
+	wg.Wait()
+}

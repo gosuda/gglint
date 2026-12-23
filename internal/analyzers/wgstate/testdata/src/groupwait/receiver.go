@@ -411,3 +411,38 @@ func nestedCapturedAliasSelfWait() error {
 	}()
 	return a.Wait()
 }
+
+func nestedCapturedSkippedAssignment(skip bool) error {
+	var a, b errgroup.Group
+	p := &a
+	if skip {
+		goto launch
+	}
+	p = &b
+launch:
+	func() {
+		p.Go(func() error {
+			p = &b
+			return p.Wait()
+		})
+	}()
+	return a.Wait()
+}
+
+func nestedCapturedLoopBackedgeRebinding() error {
+	var a, b errgroup.Group
+	p := &a
+	for i := 0; i < 2; i++ {
+		if i == 1 {
+			func() {
+				p.Go(func() error {
+					p = &a
+					return p.Wait()
+				})
+			}()
+			_ = b.Wait()
+		}
+		p = &b
+	}
+	return a.Wait()
+}

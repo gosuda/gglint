@@ -6,10 +6,13 @@ import (
 	"go/types"
 	"strings"
 
+	"golang.org/x/tools/go/analysis"
+
 	"github.com/gosuda/gglint/internal/flow"
 )
 
 type replacementCheck struct {
+	pass  *analysis.Pass
 	info  *types.Info
 	files []*ast.File
 	graph *flow.Graph
@@ -142,7 +145,7 @@ func receiverProjection(written, receiver flow.Key) ([]string, bool) {
 }
 
 func currentReceiverIdentity(check replacementCheck) (groupIdentity, bool) {
-	bound, uncertain := searchBindingKey(check.info, check.files, check.graph, check.key, check.add)
+	bound, uncertain := searchBindingKey(check.pass, check.info, check.files, check.graph, check.key, check.add)
 	if uncertain {
 		return groupIdentity{}, false
 	}
@@ -211,8 +214,11 @@ func compositeFieldPosition(t types.Type, name string) int {
 
 func definedReceiverIdentity(info *types.Info, files []*ast.File, key flow.Key) (groupIdentity, bool) {
 	bound := definingValue(info, files, key.Root)
-	if bound == nil || receiverKeyUnstable(info, files, key) {
+	if receiverKeyUnstable(info, files, key) {
 		return groupIdentity{}, false
+	}
+	if bound == nil {
+		return zeroValueReceiverIdentity(key)
 	}
 	if key.Path != "" {
 		bound = compositePathValue(info, bound, strings.Split(strings.TrimPrefix(key.Path, "."), "."))
@@ -221,6 +227,16 @@ func definedReceiverIdentity(info *types.Info, files []*ast.File, key flow.Key) 
 		}
 	}
 	return resolveBoundIdentity(info, files, key, bound, 0)
+}
+
+func zeroValueReceiverIdentity(key flow.Key) (groupIdentity, bool) {
+	if key.Path != "" || key.Root == nil {
+		return groupIdentity{}, false
+	}
+	if _, pointer := types.Unalias(key.Root.Type()).Underlying().(*types.Pointer); pointer {
+		return groupIdentity{}, false
+	}
+	return groupIdentity{key: key, class: identityAddress}, true
 }
 
 type receiverWriteState struct {
@@ -253,9 +269,6 @@ func (s *receiverWriteState) observe(info *types.Info, n ast.Node, key flow.Key)
 }
 
 func (s *receiverWriteState) countSpec(info *types.Info, spec *ast.ValueSpec, key flow.Key) {
-	if len(spec.Values) == 0 {
-		return
-	}
 	for _, id := range spec.Names {
 		if info.Defs[id] == key.Root {
 			s.rootWrites++
