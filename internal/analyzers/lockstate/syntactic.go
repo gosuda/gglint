@@ -173,10 +173,7 @@ func freshMutexInitializer(info *types.Info, rhs, target ast.Expr, key flow.Key)
 		return false
 	}
 	if remainder != "" {
-		rhs = initializerPathValue(info, rhs, strings.Split(remainder, "."))
-		if rhs == nil {
-			return false
-		}
+		return initializerPathFreshMutex(info, rhs, strings.Split(remainder, "."))
 	}
 	return directFreshMutexInitializer(info, rhs)
 }
@@ -194,23 +191,39 @@ func receiverPathRemainder(base, full string) (string, bool) {
 	return "", false
 }
 
-func initializerPathValue(info *types.Info, rhs ast.Expr, path []string) ast.Expr {
+func initializerPathFreshMutex(info *types.Info, rhs ast.Expr, path []string) bool {
 	current := ast.Unparen(rhs)
-	for _, name := range path {
+	if call, ok := current.(*ast.CallExpr); ok && freshStorageNew(info, call) {
+		return freshMutexAtPath(info.TypeOf(call.Args[0]), strings.Join(path, "."))
+	}
+	for i, name := range path {
 		if unary, ok := current.(*ast.UnaryExpr); ok && unary.Op == token.AND {
 			current = ast.Unparen(unary.X)
 		}
 		lit, ok := current.(*ast.CompositeLit)
 		if !ok {
-			return nil
+			return false
 		}
-		current = compositeInitializerField(info, lit, name)
-		if current == nil {
-			return nil
+		if next := compositeInitializerField(info, lit, name); next != nil {
+			current = ast.Unparen(next)
+			continue
 		}
-		current = ast.Unparen(current)
+		field := initializerFieldType(info.TypeOf(lit), name)
+		if field == nil {
+			return false
+		}
+		return freshMutexAtPath(field, strings.Join(path[i+1:], "."))
 	}
-	return current
+	return directFreshMutexInitializer(info, current)
+}
+
+func freshStorageNew(info *types.Info, call *ast.CallExpr) bool {
+	id, ok := ast.Unparen(call.Fun).(*ast.Ident)
+	if !ok || len(call.Args) != 1 {
+		return false
+	}
+	b, ok := info.Uses[id].(*types.Builtin)
+	return ok && b.Name() == "new"
 }
 
 func compositeInitializerField(info *types.Info, lit *ast.CompositeLit, name string) ast.Expr {
@@ -240,6 +253,19 @@ func initializerFieldPosition(t types.Type, name string) int {
 		}
 	}
 	return -1
+}
+
+func initializerFieldType(t types.Type, name string) types.Type {
+	st, ok := types.Unalias(t).Underlying().(*types.Struct)
+	if !ok {
+		return nil
+	}
+	for field := range st.Fields() {
+		if field.Name() == name {
+			return field.Type()
+		}
+	}
+	return nil
 }
 
 func directFreshMutexInitializer(info *types.Info, rhs ast.Expr) bool {

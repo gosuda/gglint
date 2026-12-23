@@ -1013,3 +1013,18 @@ func doneskipReportedSelfAssignedParameter(stop bool) {
 	}(&wg)
 	wg.Wait()
 }
+
+func doneskipSilentCopiedWholeCallbackReplacement(stop bool) {
+	var wg sync.WaitGroup
+	holder := doneHold{wg: &wg}
+	holder.wg.Add(1)
+	holder.wg.Done()
+	go func(local doneHold) {
+		if stop {
+			return
+		}
+		local = doneHold{wg: new(sync.WaitGroup)}
+		local.wg.Add(1)
+		local.wg.Done()
+	}(holder)
+}

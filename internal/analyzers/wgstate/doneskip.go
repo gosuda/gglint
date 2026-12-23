@@ -180,7 +180,8 @@ func assignmentProvenReplacement(info *types.Info, files []*ast.File, assign *as
 		if !ok || !overlappingKey(written, parameter) {
 			continue
 		}
-		if !rhsProvenReplacement(info, files, assign.Rhs[i], parameter, actual) {
+		rhs, ok := projectedAssignmentRHS(info, assign, i, written, parameter)
+		if !ok || !rhsProvenReplacement(info, files, rhs, parameter, actual) {
 			return false
 		}
 		proven = true

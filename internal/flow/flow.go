@@ -379,6 +379,14 @@ func nodeSpan(n ast.Node) token.Pos {
 	return n.End() - n.Pos()
 }
 
+// Root returns the function declaration or literal backing the graph.
+func (g *Graph) Root() ast.Node {
+	if g == nil {
+		return nil
+	}
+	return g.fn
+}
+
 // Reaches reports whether one or more edges lead from the node of from
 // to the node of to through no node that avoid accepts. The first node
 // is not tested.

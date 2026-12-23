@@ -152,3 +152,33 @@ func outerInitializerSiblingAfterBreak(shared *sync.Mutex) {
 		}
 	}
 }
+
+func outerOmittedFreshFieldAfterBreak() {
+	for range 2 {
+		s := struct {
+			mu    sync.Mutex
+			other *sync.Mutex
+		}{other: new(sync.Mutex)}
+		for range 2 {
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			break
+		}
+	}
+}
+
+type lockHolderFields struct {
+	mu    sync.Mutex
+	other *sync.Mutex
+}
+
+func outerNewHolderFreshFieldAfterBreak() {
+	for range 2 {
+		s := new(lockHolderFields)
+		for range 2 {
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			break
+		}
+	}
+}

@@ -386,3 +386,16 @@ func fieldInitialValueSelfWait() error {
 	})
 	return g.Wait()
 }
+
+func outerRebindingBeforeNestedLaunch() error {
+	var a, b errgroup.Group
+	p := &a
+	p = &b
+	func() {
+		p.Go(func() error {
+			p = &a
+			return p.Wait()
+		})
+	}()
+	return b.Wait()
+}

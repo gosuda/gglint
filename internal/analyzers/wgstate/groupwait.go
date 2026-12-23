@@ -359,12 +359,16 @@ func (s *bindingSearch) collect(stmt ast.Stmt, lhs, rhs []ast.Expr) {
 	if stmt.Pos() >= s.site.Pos() || expressionsContain(rhs, s.site) {
 		return
 	}
-	if !s.reachesLaunch(stmt) {
-		return
-	}
 	value := boundKeyRHS(s.info, lhs, rhs, s.key)
 	if value == nil {
 		s.recordUnboundOverlap(stmt, lhs)
+		return
+	}
+	if s.outsideGraph(stmt) {
+		s.recordUnknown(stmt.Pos())
+		return
+	}
+	if !s.reachesLaunch(stmt) {
 		return
 	}
 	b := bindingValue{stmt: stmt, rhs: value, pos: stmt.Pos()}
@@ -377,8 +381,28 @@ func (s *bindingSearch) collect(stmt ast.Stmt, lhs, rhs []ast.Expr) {
 	}
 }
 
+func (s *bindingSearch) outsideGraph(stmt ast.Stmt) bool {
+	root := s.graph.Root()
+	if root == nil {
+		return false
+	}
+	for cur := ast.Node(stmt); cur != nil; cur = s.parents[cur] {
+		if cur == root {
+			return false
+		}
+	}
+	return true
+}
+
 func (s *bindingSearch) recordUnboundOverlap(stmt ast.Stmt, lhs []ast.Expr) {
-	if assignmentOverlapsKey(s.info, lhs, s.key) && s.reachesLaunch(stmt) {
+	if !assignmentOverlapsKey(s.info, lhs, s.key) {
+		return
+	}
+	if s.outsideGraph(stmt) {
+		s.recordUnknown(stmt.Pos())
+		return
+	}
+	if s.reachesLaunch(stmt) {
 		s.recordUnknown(stmt.Pos())
 	}
 }
