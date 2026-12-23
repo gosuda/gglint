@@ -36,7 +36,7 @@ func RepeatedLoops(info *types.Info, loops []Loop, site ast.Node, root types.Obj
 		if !within(loop.Body, site) {
 			continue
 		}
-		empty, once := rangeBounds(info, loop.Stmt)
+		empty, once := RangeBounds(info, loop.Stmt)
 		if empty {
 			return Loop{}, Loop{}
 		}
@@ -54,8 +54,8 @@ func RepeatedLoops(info *types.Info, loops []Loop, site ast.Node, root types.Obj
 	return outer, inner
 }
 
-// rangeBounds reports only proven zero-trip and single-trip integer ranges.
-func rangeBounds(info *types.Info, stmt ast.Stmt) (empty, once bool) {
+// RangeBounds reports only proven zero-trip and single-trip integer ranges.
+func RangeBounds(info *types.Info, stmt ast.Stmt) (empty, once bool) {
 	r, ok := stmt.(*ast.RangeStmt)
 	if !ok {
 		return false, false

@@ -182,3 +182,28 @@ func outerNewHolderFreshFieldAfterBreak() {
 		}
 	}
 }
+
+func skippedAllocationBeforeContinue(skip bool) {
+	s := new(lockHolderFields)
+	for range 2 {
+		s.mu.Lock()
+		defer s.mu.Unlock() // want "the deferred unlock runs at function exit"
+		if skip {
+			continue
+		}
+		s = new(lockHolderFields)
+	}
+}
+
+func sameReceiverSeparateLoops() {
+	var mu sync.Mutex
+	for range 2 {
+		mu.Lock()
+		defer mu.Unlock()
+		mu.Unlock()
+	}
+	for range 2 {
+		mu.Lock()
+		defer mu.Unlock() // want "the deferred unlock runs at function exit"
+	}
+}

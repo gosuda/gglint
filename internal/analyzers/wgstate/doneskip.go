@@ -193,32 +193,15 @@ func rhsProvenReplacement(info *types.Info, files []*ast.File, rhs ast.Expr, par
 	if key, ok := flow.KeyOf(info, rhs); ok && (key == parameter || key == actual) {
 		return false
 	}
-	if directlyFreshAllocation(info, rhs) {
+	replacement, ok := assignedReceiverIdentity(info, files, rhs)
+	if !ok {
+		return false
+	}
+	if replacement.class == identityFresh {
 		return true
 	}
-	switch x := ast.Unparen(rhs).(type) {
-	case *ast.UnaryExpr:
-		return addressProvenReplacement(info, x, actual)
-	case *ast.Ident:
-		return identProvenReplacement(info, files, x, actual)
-	}
-	return false
-}
-
-func addressProvenReplacement(info *types.Info, x *ast.UnaryExpr, actual flow.Key) bool {
-	if x.Op != token.AND {
-		return false
-	}
-	if key, ok := flow.KeyOf(info, x.X); ok && key == actual {
-		return false
-	}
-	_, ident := ast.Unparen(x.X).(*ast.Ident)
-	return ident
-}
-
-func identProvenReplacement(info *types.Info, files []*ast.File, id *ast.Ident, actual flow.Key) bool {
-	identity, ok := resolveIdentIdentity(info, files, id, 0)
-	return ok && identity.key != actual && identity.class != identityOpaque
+	current, ok := definedReceiverIdentity(info, files, actual)
+	return ok && replacement.key != current.key
 }
 
 func overlappingKey(a, b flow.Key) bool {

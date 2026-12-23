@@ -399,3 +399,15 @@ func outerRebindingBeforeNestedLaunch() error {
 	}()
 	return b.Wait()
 }
+
+func nestedCapturedAliasSelfWait() error {
+	var a errgroup.Group
+	p := &a
+	func() {
+		p.Go(func() error {
+			p = &a
+			return p.Wait() // want "so it waits for itself"
+		})
+	}()
+	return a.Wait()
+}

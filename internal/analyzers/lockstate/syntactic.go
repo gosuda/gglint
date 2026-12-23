@@ -27,14 +27,13 @@ func checkDeferloop(pass *analysis.Pass, fn ast.Node) {
 
 	loops := flow.Loops(fn)
 	for _, loop := range loops {
-		memo := map[flow.Key]bool{}
 		for i := range loop.Body.List {
-			checkLoopDefer(pass, g, loops, loop, i, memo)
+			checkLoopDefer(pass, g, loops, loop, i)
 		}
 	}
 }
 
-func checkLoopDefer(pass *analysis.Pass, g *flow.Graph, loops []flow.Loop, loop flow.Loop, i int, memo map[flow.Key]bool) {
+func checkLoopDefer(pass *analysis.Pass, g *flow.Graph, loops []flow.Loop, loop flow.Loop, i int) {
 	ds, ok := loop.Body.List[i].(*ast.DeferStmt)
 	if !ok {
 		return
@@ -50,18 +49,18 @@ func checkLoopDefer(pass *analysis.Pass, g *flow.Graph, loops []flow.Loop, loop 
 	if !reachesSameLock(pass.TypesInfo, g, ds, lockStmt, dk) {
 		return
 	}
-	skip, known := memo[dk]
-	if !known {
-		_, inner := flow.RepeatedLoops(pass.TypesInfo, loops, ds, dk.Root)
-		skip = inner.Body == nil || receiverReplaced(pass.TypesInfo, inner, dk) ||
-			loopUnlocks(pass, loop.Body.List, dk)
-		memo[dk] = skip
-	}
+	skip := loopDeferSkips(pass, g, loops, loop, ds, dk)
 	if skip {
 		return
 	}
 	recv := recvText(pass.TypesInfo, ds.Call)
 	pass.Reportf(ds.Call.Pos(), "the deferred unlock runs at function exit, so the second iteration locks %s while it is held: unlock at the end of each iteration", recv)
+}
+
+func loopDeferSkips(pass *analysis.Pass, g *flow.Graph, loops []flow.Loop, loop flow.Loop, site *ast.DeferStmt, key flow.Key) bool {
+	outer, inner := flow.RepeatedLoops(pass.TypesInfo, loops, site, key.Root)
+	scan := receiverReplacementScan{info: pass.TypesInfo, graph: g, key: key, site: site, intraRepeat: !loopCannotRepeatAfter(pass.TypesInfo, loop, site)}
+	return inner.Body == nil || scan.replaced(outer, loop) || scan.replaced(inner, loop) || loopUnlocks(pass, loop.Body.List, key)
 }
 
 // After a break, the only path back to the lock may run through an outer
@@ -302,17 +301,103 @@ func isMutexValue(t types.Type) bool {
 	return n.Obj().Pkg().Path() == "sync" && (n.Obj().Name() == "Mutex" || n.Obj().Name() == "RWMutex")
 }
 
-func receiverReplaced(info *types.Info, loop flow.Loop, key flow.Key) bool {
-	if headerDeclares(info, loop.Stmt, key) {
+type receiverReplacementScan struct {
+	info        *types.Info
+	graph       *flow.Graph
+	key         flow.Key
+	site        ast.Stmt
+	intraRepeat bool
+}
+
+func (scan receiverReplacementScan) replaced(loop, lockLoop flow.Loop) bool {
+	if loop.Body == nil {
+		return false
+	}
+	sameLoop := loop.Stmt == lockLoop.Stmt
+	if !sameLoop && scan.intraRepeat {
+		return false
+	}
+	if scan.guaranteedReplacement(loop) {
 		return true
 	}
+	replacements := scan.bodyReplacements(loop)
+	if len(replacements) == 0 {
+		return false
+	}
+	if !sameLoop {
+		return scan.dominatesLock(replacements)
+	}
+	return scan.unavoidableInLoop(replacements)
+}
+
+func (scan receiverReplacementScan) guaranteedReplacement(loop flow.Loop) bool {
+	if headerDeclares(scan.info, loop.Stmt, scan.key) {
+		return true
+	}
+	f, isFor := loop.Stmt.(*ast.ForStmt)
+	return isFor && f.Post != nil && directFreshReplacement(scan.info, f.Post, scan.key)
+}
+
+func (scan receiverReplacementScan) bodyReplacements(loop flow.Loop) []ast.Node {
+	var replacements []ast.Node
 	for _, st := range loop.Body.List {
-		if directFreshReplacement(info, st, key) {
+		if directFreshReplacement(scan.info, st, scan.key) {
+			replacements = append(replacements, st)
+		}
+	}
+	return replacements
+}
+
+func (scan receiverReplacementScan) dominatesLock(replacements []ast.Node) bool {
+	for _, replacement := range replacements {
+		if scan.graph.Dominates(replacement, scan.site) {
 			return true
 		}
 	}
-	f, ok := loop.Stmt.(*ast.ForStmt)
-	return ok && f.Post != nil && reassignsRoot(info, f.Post, key)
+	return false
+}
+
+func (scan receiverReplacementScan) unavoidableInLoop(replacements []ast.Node) bool {
+	avoid := func(n ast.Node) bool {
+		for _, replacement := range replacements {
+			if scan.graph.SameNode(n, replacement) {
+				return true
+			}
+		}
+		return false
+	}
+	return !scan.graph.Reaches(scan.site, scan.site, avoid)
+}
+
+func loopCannotRepeatAfter(info *types.Info, loop flow.Loop, site ast.Stmt) bool {
+	_, once := rangeBoundsForLoop(info, loop)
+	if once {
+		return true
+	}
+	seen := false
+	for _, st := range loop.Body.List {
+		if st == site {
+			seen = true
+			continue
+		}
+		if !seen {
+			continue
+		}
+		branch, ok := st.(*ast.BranchStmt)
+		if ok && branch.Tok == token.BREAK && branch.Label == nil {
+			return true
+		}
+		return false
+	}
+	return false
+}
+
+func rangeBoundsForLoop(info *types.Info, loop flow.Loop) (empty, once bool) {
+	r, ok := loop.Stmt.(*ast.RangeStmt)
+	if !ok {
+		return false, false
+	}
+	return flow.RangeBounds(info, r)
 }
 
 func directFreshReplacement(info *types.Info, st ast.Stmt, key flow.Key) bool {

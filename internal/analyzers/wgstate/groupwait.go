@@ -364,11 +364,10 @@ func (s *bindingSearch) collect(stmt ast.Stmt, lhs, rhs []ast.Expr) {
 		s.recordUnboundOverlap(stmt, lhs)
 		return
 	}
-	if s.outsideGraph(stmt) {
-		s.recordUnknown(stmt.Pos())
-		return
-	}
 	if !s.reachesLaunch(stmt) {
+		if s.outsideGraph(stmt) {
+			s.recordUnknown(stmt.Pos())
+		}
 		return
 	}
 	b := bindingValue{stmt: stmt, rhs: value, pos: stmt.Pos()}
@@ -408,11 +407,26 @@ func (s *bindingSearch) recordUnboundOverlap(stmt ast.Stmt, lhs []ast.Expr) {
 }
 
 func (s *bindingSearch) reachesLaunch(stmt ast.Stmt) bool {
+	if s.outsideGraph(stmt) {
+		invocation := s.launchInvocationProxy()
+		return invocation != nil && statementDominates(s.parents, stmt, invocation)
+	}
 	if s.graph == nil || s.graph.Reaches(stmt, s.site, nil) {
 		return true
 	}
 	invocation := directInvocationProxy(s.parents, stmt)
 	return invocation != nil && s.graph.Reaches(invocation, s.site, nil)
+}
+
+func (s *bindingSearch) launchInvocationProxy() ast.Node {
+	if s.graph == nil {
+		return nil
+	}
+	lit, ok := s.graph.Root().(*ast.FuncLit)
+	if !ok || lit.Body == nil {
+		return nil
+	}
+	return directInvocationProxy(s.parents, lit.Body)
 }
 
 func directInvocationProxy(parents map[ast.Node]ast.Node, node ast.Node) ast.Node {
@@ -474,6 +488,10 @@ func (s *bindingSearch) recordUnknown(pos token.Pos) {
 }
 
 func (s *bindingSearch) dominatesLaunch(stmt ast.Stmt) bool {
+	if s.outsideGraph(stmt) {
+		invocation := s.launchInvocationProxy()
+		return invocation != nil && statementDominates(s.parents, stmt, invocation)
+	}
 	if s.graph != nil {
 		return s.graph.Dominates(stmt, s.site)
 	}

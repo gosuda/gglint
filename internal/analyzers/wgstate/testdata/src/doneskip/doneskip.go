@@ -1028,3 +1028,17 @@ func doneskipSilentCopiedWholeCallbackReplacement(stop bool) {
 		local.wg.Done()
 	}(holder)
 }
+
+func doneskipReportedCopiedWholeCallbackSameGroup(stop bool) {
+	var wg sync.WaitGroup
+	holder := doneHold{wg: &wg}
+	holder.wg.Add(1)
+	go func(local doneHold) {
+		local = doneHold{wg: &wg}
+		if stop {
+			return // want "skips local.wg.Done"
+		}
+		local.wg.Done()
+	}(holder)
+	wg.Wait()
+}

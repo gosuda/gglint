@@ -208,3 +208,68 @@ func compositeFieldPosition(t types.Type, name string) int {
 	}
 	return -1
 }
+
+func definedReceiverIdentity(info *types.Info, files []*ast.File, key flow.Key) (groupIdentity, bool) {
+	bound := definingValue(info, files, key.Root)
+	if bound == nil || receiverKeyUnstable(info, files, key) {
+		return groupIdentity{}, false
+	}
+	if key.Path != "" {
+		bound = compositePathValue(info, bound, strings.Split(strings.TrimPrefix(key.Path, "."), "."))
+		if bound == nil {
+			return groupIdentity{}, false
+		}
+	}
+	return resolveBoundIdentity(info, files, key, bound, 0)
+}
+
+type receiverWriteState struct {
+	rootWrites int
+	fieldWrite bool
+}
+
+func (s *receiverWriteState) countWrites(info *types.Info, targets []ast.Expr, key flow.Key) {
+	for _, target := range targets {
+		if id, ok := ast.Unparen(target).(*ast.Ident); ok && (info.Uses[id] == key.Root || info.Defs[id] == key.Root) {
+			s.rootWrites++
+			continue
+		}
+		written, ok := flow.KeyOf(info, target)
+		if ok && written.Root == key.Root && overlappingKey(written, key) {
+			s.fieldWrite = true
+		}
+	}
+}
+
+func (s *receiverWriteState) observe(info *types.Info, n ast.Node, key flow.Key) {
+	switch n := n.(type) {
+	case *ast.AssignStmt:
+		s.countWrites(info, n.Lhs, key)
+	case *ast.RangeStmt:
+		s.countWrites(info, rangeTargets(n), key)
+	case *ast.ValueSpec:
+		s.countSpec(info, n, key)
+	}
+}
+
+func (s *receiverWriteState) countSpec(info *types.Info, spec *ast.ValueSpec, key flow.Key) {
+	if len(spec.Values) == 0 {
+		return
+	}
+	for _, id := range spec.Names {
+		if info.Defs[id] == key.Root {
+			s.rootWrites++
+		}
+	}
+}
+
+func receiverKeyUnstable(info *types.Info, files []*ast.File, key flow.Key) bool {
+	state := new(receiverWriteState)
+	for _, file := range files {
+		ast.Inspect(file, func(n ast.Node) bool {
+			state.observe(info, n, key)
+			return true
+		})
+	}
+	return state.rootWrites != 1 || state.fieldWrite
+}
