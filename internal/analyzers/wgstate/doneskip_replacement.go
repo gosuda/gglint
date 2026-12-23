@@ -222,11 +222,22 @@ func assignmentWritesFresh(check replacementCheck, assign *ast.AssignStmt) bool 
 			continue
 		}
 		rhs, ok := projectedAssignmentRHS(check.info, assign, index, written, check.key)
-		if !ok || !directlyFreshAllocation(check.info, rhs) {
+		if !ok || !assignmentRHSWritesFresh(check, assign, rhs) {
 			return false
 		}
 	}
 	return true
+}
+
+func assignmentRHSWritesFresh(check replacementCheck, assign *ast.AssignStmt, rhs ast.Expr) bool {
+	if directlyFreshAllocation(check.info, rhs) {
+		return true
+	}
+	identity, ok := assignedReceiverIdentity(check.info, check.files, rhs)
+	if !ok || identity.class != identityFresh || identity.alloc == nil {
+		return false
+	}
+	return check.graph.Dominates(identity.alloc, assign) && check.graph.Dominates(check.add, identity.alloc)
 }
 
 func receiverStillDifferentAtSpawn(check replacementCheck, current groupIdentity) bool {

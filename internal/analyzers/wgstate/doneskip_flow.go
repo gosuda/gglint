@@ -177,7 +177,7 @@ func assignmentPreservesReceiver(info *types.Info, assign *ast.AssignStmt, param
 	for i, lhs := range assign.Lhs {
 		written, ok := flow.KeyOf(info, lhs)
 		if !ok || !overlappingKey(written, parameter) {
-			if indirectAssignmentTarget(lhs) {
+			if !nonOverlappingTargetSafe(info, lhs, parameter) {
 				return false
 			}
 			continue
@@ -205,6 +205,24 @@ func indirectAssignmentTarget(expr ast.Expr) bool {
 		return !indirect
 	})
 	return indirect
+}
+
+func nonOverlappingTargetSafe(info *types.Info, lhs ast.Expr, parameter flow.Key) bool {
+	return !indirectAssignmentTarget(lhs) || indirectTargetProvenDisjoint(info, lhs, parameter)
+}
+
+func indirectTargetProvenDisjoint(info *types.Info, expr ast.Expr, parameter flow.Key) bool {
+	index, ok := ast.Unparen(expr).(*ast.IndexExpr)
+	if !ok || parameter.Path != "" || parameter.Root == nil {
+		return false
+	}
+	targetType := info.TypeOf(index)
+	parameterType := parameter.Root.Type()
+	if targetType == nil || parameterType == nil || types.Identical(targetType, parameterType) {
+		return false
+	}
+	base, ok := flow.KeyOf(info, index.X)
+	return ok && base.Root != parameter.Root
 }
 
 func (f *receiverFlow) projectedIdentity(rhs ast.Expr, written flow.Key, value groupIdentity, known bool, site ast.Node) (groupIdentity, bool) {

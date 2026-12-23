@@ -171,21 +171,33 @@ func (s *bindingSearch) interferenceProjections(graph *flow.Graph) ([]ast.Node, 
 	memo := make(map[*ast.CallExpr]*invocationWriteProof)
 	for _, call := range calls {
 		proof := s.invocationWriteProof(call, s.interfering, memo)
-		if proof.mustWrite {
-			nodes = append(nodes, call)
-			continue
+		blocks, uncertain := s.invocationBlocksLaunch(graph, call, proof)
+		if uncertain {
+			return nil, false
 		}
-		if invocationResultUsed(s.parents, call) {
-			permits, connected := s.bypassCanReachLaunch(graph, call, proof)
-			if !connected {
-				return nil, false
-			}
-			if !permits {
-				nodes = append(nodes, call)
-			}
+		if blocks {
+			nodes = append(nodes, call)
 		}
 	}
 	return nodes, true
+}
+
+func (s *bindingSearch) invocationBlocksLaunch(graph *flow.Graph, call *ast.CallExpr, proof *invocationWriteProof) (blocks, uncertain bool) {
+	if proof.mustWrite {
+		return true, false
+	}
+	if !invocationResultUsed(s.parents, call) {
+		return false, false
+	}
+	branch, _, _ := controllingResultIf(s.parents, call)
+	if branch == nil {
+		return false, false
+	}
+	permits, connected := s.bypassCanReachLaunch(graph, call, proof)
+	if !connected {
+		return false, true
+	}
+	return !permits, false
 }
 
 func (s *bindingSearch) interferenceWriteNodes(graph *flow.Graph) ([]ast.Node, []*ast.CallExpr, bool) {
@@ -320,7 +332,7 @@ func constantReturnBool(info *types.Info, node ast.Node) (value, ok bool) {
 
 func writeSetUpIterationBeforeLaunch(info *types.Info, parents map[ast.Node]ast.Node, write ast.Node, loop ast.Stmt) bool {
 	branch, thenBranch := controllingLoopIf(parents, write, loop)
-	if branch == nil {
+	if branch == nil || !setupBranchIsLoopEntryGuard(loop, branch) {
 		return false
 	}
 	taken, ok := firstIterationBranchTaken(info, loop, branch)
@@ -339,6 +351,20 @@ func writeSetUpIterationBeforeLaunch(info *types.Info, parents map[ast.Node]ast.
 		return false
 	}
 	return topLevelWriteFollowedByIterationExit(block, write)
+}
+
+func setupBranchIsLoopEntryGuard(loop ast.Stmt, branch *ast.IfStmt) bool {
+	forLoop, ok := loop.(*ast.ForStmt)
+	if !ok || forLoop.Body == nil {
+		return false
+	}
+	index := slices.Index(forLoop.Body.List, ast.Stmt(branch))
+	if index < 0 {
+		return false
+	}
+	return !slices.ContainsFunc(forLoop.Body.List[:index], func(stmt ast.Stmt) bool {
+		return controlBoundary(stmt) || containsControlExit(stmt)
+	})
 }
 
 func controllingLoopIf(parents map[ast.Node]ast.Node, write ast.Node, loop ast.Stmt) (*ast.IfStmt, bool) {

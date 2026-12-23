@@ -657,3 +657,56 @@ func guardedLiteralBypassOnLaunchingValueSelfWait(swap bool) error {
 	}
 	return a.Wait()
 }
+
+func skippedSetupIterationStillSelfWaits(skipSetup bool) error {
+	var a, b errgroup.Group
+	p := &a
+	for i := 0; i < 2; i++ {
+		if skipSetup && i == 0 {
+			continue
+		}
+		if i == 0 {
+			p = &b
+			continue
+		}
+		p.Go(func() error {
+			p = &a
+			return p.Wait() // want "so it waits for itself"
+		})
+	}
+	return b.Wait()
+}
+
+func nestedOptionalSetupStillSelfWaits(change bool) error {
+	var a, b errgroup.Group
+	p := &a
+	for i := 0; i < 2; i++ {
+		if change {
+			if i == 0 {
+				p = &b
+				continue
+			}
+		}
+		p.Go(func() error {
+			p = &a
+			return p.Wait() // want "so it waits for itself"
+		})
+	}
+	return b.Wait()
+}
+
+func discardedLiteralResultStillSelfWaits(swap bool) error {
+	var a, b errgroup.Group
+	p := &a
+	_ = func() bool {
+		if swap {
+			p = &b
+		}
+		return true
+	}()
+	p.Go(func() error {
+		p = &a
+		return p.Wait() // want "so it waits for itself"
+	})
+	return b.Wait()
+}

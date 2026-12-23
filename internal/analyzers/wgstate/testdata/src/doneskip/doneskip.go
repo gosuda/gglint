@@ -1474,3 +1474,42 @@ func doneskipSafeFreshAfterParameterGroup(p *sync.WaitGroup, choose, stop bool) 
 	}()
 	p.Wait()
 }
+
+func doneskipSafeFreshAliasAfterReplacement(choose, stop bool) {
+	var old sync.WaitGroup
+	p := &old
+	p.Add(1)
+	p.Done()
+	p = new(sync.WaitGroup)
+	if choose {
+		alt := new(sync.WaitGroup)
+		p = alt
+	}
+	go func() {
+		if stop {
+			return
+		}
+		p.Add(1)
+		p.Done()
+	}()
+	p.Wait()
+}
+
+func doneskipSafeConditionalSelfAssignmentWithUnrelatedArrayWrite(assign, stop bool) {
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func(w *sync.WaitGroup) {
+		defer wg.Done()
+		w = new(sync.WaitGroup)
+		var counts [1]int
+		if assign {
+			w, counts[0] = w, 1
+		}
+		if stop {
+			return
+		}
+		w.Add(1)
+		w.Done()
+	}(&wg)
+	wg.Wait()
+}
