@@ -4,6 +4,7 @@ import (
 	"go/ast"
 	"go/token"
 	"go/types"
+	"slices"
 
 	"golang.org/x/tools/go/analysis"
 	"golang.org/x/tools/go/analysis/passes/ctrlflow"
@@ -49,8 +50,8 @@ func checkGroupCall(pass *analysis.Pass, fn ast.Node, call *ast.CallExpr) {
 	if !ok || sp.Group.Root == nil || sp.Body == nil || sp.Body.Body == nil {
 		return
 	}
-	original := originalGroupKey(pass, fn, sp.Group, sp.Site)
-	waits, writes := groupWaitSites(pass.TypesInfo, pass.Files, sp.Body, sp.Group, original)
+	originals := originalGroupKeys(pass, fn, sp.Group, sp.Site)
+	waits, writes := groupWaitSites(pass.TypesInfo, pass.Files, sp.Body, sp.Group, originals)
 	if len(waits) == 0 {
 		return
 	}
@@ -88,7 +89,7 @@ const (
 	writeReplace
 )
 
-func groupWaitSites(info *types.Info, files []*ast.File, lit *ast.FuncLit, k, original flow.Key) (waitsOut []*ast.CallExpr, writesOut map[ast.Node]receiverWrite) {
+func groupWaitSites(info *types.Info, files []*ast.File, lit *ast.FuncLit, k flow.Key, originals []flow.Key) (waitsOut []*ast.CallExpr, writesOut map[ast.Node]receiverWrite) {
 	var waits []*ast.CallExpr
 	writes := make(map[ast.Node]receiverWrite)
 	ast.Inspect(lit.Body, func(n ast.Node) bool {
@@ -101,7 +102,7 @@ func groupWaitSites(info *types.Info, files []*ast.File, lit *ast.FuncLit, k, or
 			}
 		case *ast.AssignStmt:
 			if flow.Assigns(info, n, k) {
-				writes[n] = assignmentWrite(info, files, n, k, original)
+				writes[n] = assignmentWrite(info, files, n, k, originals)
 			}
 		case *ast.RangeStmt:
 			if flow.Assigns(info, n, k) {
@@ -116,6 +117,17 @@ func groupWaitSites(info *types.Info, files []*ast.File, lit *ast.FuncLit, k, or
 	return waits, writes
 }
 
+func originalGroupKeys(pass *analysis.Pass, fn ast.Node, key flow.Key, site ast.Node) []flow.Key {
+	original := originalGroupKey(pass, fn, key, site)
+	originals := []flow.Key{original}
+	for _, rhs := range repeatedLaunchWrites(pass.TypesInfo, fn, key, site) {
+		if pointee, ok := boundObject(pass.TypesInfo, pass.Files, rhs); ok && !hasGroupKey(originals, pointee) {
+			originals = append(originals, pointee)
+		}
+	}
+	return originals
+}
+
 func originalGroupKey(pass *analysis.Pass, fn ast.Node, key flow.Key, site ast.Node) flow.Key {
 	if key.Path != "" {
 		return key
@@ -127,12 +139,46 @@ func originalGroupKey(pass *analysis.Pass, fn ast.Node, key flow.Key, site ast.N
 	if rhs == nil {
 		rhs = definingValue(pass.TypesInfo, pass.Files, key.Root)
 	}
-	if rhs != nil {
-		if pointee, ok := boundObject(pass.TypesInfo, pass.Files, rhs); ok {
-			return pointee
-		}
+	if rhs == nil {
+		return key
+	}
+	if pointee, ok := boundObject(pass.TypesInfo, pass.Files, rhs); ok {
+		return pointee
 	}
 	return key
+}
+
+func repeatedLaunchWrites(info *types.Info, fn ast.Node, key flow.Key, site ast.Node) []ast.Expr {
+	if key.Path != "" {
+		return nil
+	}
+	outer, inner := flow.RepeatedLoops(info, flow.Loops(fn), site, key.Root)
+	loop := outer
+	if loop.Body == nil {
+		loop = inner
+	}
+	if loop.Body == nil {
+		return nil
+	}
+	var out []ast.Expr
+	ast.Inspect(loop.Body, func(n ast.Node) bool {
+		if lit, ok := n.(*ast.FuncLit); ok {
+			return lit == fn
+		}
+		assign, ok := n.(*ast.AssignStmt)
+		if !ok || !expressionsContain(assign.Rhs, site) {
+			return true
+		}
+		if rhs := boundKeyRHS(info, assign.Lhs, assign.Rhs, key); rhs != nil {
+			out = append(out, rhs)
+		}
+		return true
+	})
+	return out
+}
+
+func hasGroupKey(keys []flow.Key, key flow.Key) bool {
+	return slices.Contains(keys, key)
 }
 
 type bindingValue struct {
@@ -149,13 +195,17 @@ func reachingBinding(pass *analysis.Pass, fn ast.Node, root types.Object, site a
 }
 
 func searchBinding(info *types.Info, files []*ast.File, graph *flow.Graph, root types.Object, site ast.Node) (ast.Expr, bool) {
+	return searchBindingKey(info, files, graph, flow.Key{Root: root}, site)
+}
+
+func searchBindingKey(info *types.Info, files []*ast.File, graph *flow.Graph, key flow.Key, site ast.Node) (ast.Expr, bool) {
 	file := fileAt(files, site.Pos())
 	if file == nil {
 		return nil, true
 	}
 	search := bindingSearch{
 		info:    info,
-		root:    root,
+		key:     key,
 		parents: parentMap(file),
 		graph:   graph,
 		site:    site,
@@ -166,7 +216,7 @@ func searchBinding(info *types.Info, files []*ast.File, graph *flow.Graph, root 
 
 type bindingSearch struct {
 	info         *types.Info
-	root         types.Object
+	key          flow.Key
 	parents      map[ast.Node]ast.Node
 	graph        *flow.Graph
 	site         ast.Node
@@ -201,7 +251,7 @@ func (s *bindingSearch) collect(stmt ast.Stmt, lhs, rhs []ast.Expr) {
 	if stmt.Pos() >= s.site.Pos() || expressionsContain(rhs, s.site) {
 		return
 	}
-	value := boundRHS(s.info, lhs, rhs, s.root)
+	value := boundKeyRHS(s.info, lhs, rhs, s.key)
 	if value == nil {
 		return
 	}
@@ -264,13 +314,17 @@ func fileAt(files []*ast.File, pos token.Pos) *ast.File {
 	return nil
 }
 
-func boundRHS(info *types.Info, lhs, rhs []ast.Expr, root types.Object) ast.Expr {
+func boundKeyRHS(info *types.Info, lhs, rhs []ast.Expr, key flow.Key) ast.Expr {
 	if len(lhs) != len(rhs) {
 		return nil
 	}
 	for i, target := range lhs {
-		id, ok := ast.Unparen(target).(*ast.Ident)
-		if ok && (info.Defs[id] == root || info.Uses[id] == root) {
+		if key.Path == "" {
+			if id, ok := ast.Unparen(target).(*ast.Ident); ok && (info.Defs[id] == key.Root || info.Uses[id] == key.Root) {
+				return rhs[i]
+			}
+		}
+		if written, ok := flow.KeyOf(info, target); ok && written == key {
 			return rhs[i]
 		}
 	}
@@ -457,7 +511,7 @@ func resolveBoundIdentity(info *types.Info, files []*ast.File, key flow.Key, bou
 	return groupIdentity{}, false
 }
 
-func assignmentWrite(info *types.Info, files []*ast.File, assign *ast.AssignStmt, key, original flow.Key) receiverWrite {
+func assignmentWrite(info *types.Info, files []*ast.File, assign *ast.AssignStmt, key flow.Key, originals []flow.Key) receiverWrite {
 	out := writeNone
 	for i, lhs := range assign.Lhs {
 		if !targetMatches(info, lhs, key) {
@@ -466,7 +520,7 @@ func assignmentWrite(info *types.Info, files []*ast.File, assign *ast.AssignStmt
 		if len(assign.Lhs) != len(assign.Rhs) {
 			return writeUnknown
 		}
-		out = maxWrite(out, rhsWrite(info, files, assign.Rhs[i], original))
+		out = maxWrite(out, rhsWrite(info, files, assign.Rhs[i], originals))
 	}
 	if out == writeNone {
 		return writeUnknown
@@ -479,7 +533,7 @@ func targetMatches(info *types.Info, lhs ast.Expr, key flow.Key) bool {
 	return ok && k.Root == key.Root && (k.Path == key.Path || len(key.Path) > len(k.Path) && key.Path[:len(k.Path)+1] == k.Path+".")
 }
 
-func rhsWrite(info *types.Info, files []*ast.File, rhs ast.Expr, original flow.Key) receiverWrite {
+func rhsWrite(info *types.Info, files []*ast.File, rhs ast.Expr, originals []flow.Key) receiverWrite {
 	switch x := ast.Unparen(rhs).(type) {
 	case *ast.UnaryExpr:
 		if x.Op != token.AND {
@@ -492,7 +546,7 @@ func rhsWrite(info *types.Info, files []*ast.File, rhs ast.Expr, original flow.K
 		if !ok {
 			return writeUnknown
 		}
-		if k == original {
+		if hasGroupKey(originals, k) {
 			return writePreserve
 		}
 		return writeReplace
@@ -501,17 +555,17 @@ func rhsWrite(info *types.Info, files []*ast.File, rhs ast.Expr, original flow.K
 			return writeReplace
 		}
 	case *ast.Ident:
-		return identWrite(info, files, x, original)
+		return identWrite(info, files, x, originals)
 	}
 	return writeUnknown
 }
 
-func identWrite(info *types.Info, files []*ast.File, id *ast.Ident, original flow.Key) receiverWrite {
+func identWrite(info *types.Info, files []*ast.File, id *ast.Ident, originals []flow.Key) receiverWrite {
 	identity, ok := resolveIdentIdentity(info, files, id, 0)
 	if !ok {
 		return writeUnknown
 	}
-	if identity.key == original {
+	if hasGroupKey(originals, identity.key) {
 		return writePreserve
 	}
 	if identity.class != identityOpaque {

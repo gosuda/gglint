@@ -47,18 +47,19 @@ func assignmentReplacesBeforeSpawn(check replacementCheck, assign *ast.AssignStm
 	}
 	for index, lhs := range assign.Lhs {
 		written, ok := flow.KeyOf(check.info, lhs)
-		if ok && overlappingKey(written, check.key) && assignmentProvesDifferentReceiver(check, assign, index) {
+		if ok && overlappingKey(written, check.key) && assignmentProvesDifferentReceiver(check, assign, index, written) {
 			return true
 		}
 	}
 	return false
 }
 
-func assignmentProvesDifferentReceiver(check replacementCheck, assign *ast.AssignStmt, index int) bool {
-	if index >= len(assign.Rhs) || len(assign.Lhs) != len(assign.Rhs) {
+func assignmentProvesDifferentReceiver(check replacementCheck, assign *ast.AssignStmt, index int, written flow.Key) bool {
+	rhs, ok := projectedAssignmentRHS(assign, index, written, check.key)
+	if !ok {
 		return false
 	}
-	replacement, ok := assignedReceiverIdentity(check.info, check.files, assign.Rhs[index])
+	replacement, ok := assignedReceiverIdentity(check.info, check.files, rhs)
 	if !ok {
 		return false
 	}
@@ -70,6 +71,24 @@ func assignmentProvesDifferentReceiver(check replacementCheck, assign *ast.Assig
 		return false
 	}
 	return replacement.key != current.key
+}
+
+func projectedAssignmentRHS(assign *ast.AssignStmt, index int, written, receiver flow.Key) (ast.Expr, bool) {
+	if index >= len(assign.Rhs) || len(assign.Lhs) != len(assign.Rhs) {
+		return nil, false
+	}
+	path, ok := receiverProjection(written, receiver)
+	if !ok {
+		return nil, false
+	}
+	rhs := assign.Rhs[index]
+	if len(path) != 0 {
+		rhs = compositePathValue(rhs, path)
+		if rhs == nil {
+			return nil, false
+		}
+	}
+	return rhs, true
 }
 
 func assignedReceiverIdentity(info *types.Info, files []*ast.File, rhs ast.Expr) (groupIdentity, bool) {
@@ -96,8 +115,29 @@ func assignedReceiverIdentity(info *types.Info, files []*ast.File, rhs ast.Expr)
 	return groupIdentity{}, false
 }
 
+func receiverProjection(written, receiver flow.Key) ([]string, bool) {
+	if written.Root != receiver.Root {
+		return nil, false
+	}
+	if written.Path == receiver.Path {
+		return nil, true
+	}
+	prefix := written.Path + "."
+	if !strings.HasPrefix(receiver.Path, prefix) {
+		return nil, false
+	}
+	return strings.Split(strings.TrimPrefix(receiver.Path, prefix), "."), true
+}
+
 func currentReceiverIdentity(check replacementCheck) (groupIdentity, bool) {
-	bound, uncertain := searchBinding(check.info, check.files, check.graph, check.key.Root, check.add)
+	bound, uncertain := searchBindingKey(check.info, check.files, check.graph, check.key, check.add)
+	if uncertain {
+		return groupIdentity{}, false
+	}
+	if bound != nil {
+		return resolveBoundIdentity(check.info, check.files, check.key, bound, 0)
+	}
+	bound, uncertain = searchBinding(check.info, check.files, check.graph, check.key.Root, check.add)
 	if uncertain {
 		return groupIdentity{}, false
 	}

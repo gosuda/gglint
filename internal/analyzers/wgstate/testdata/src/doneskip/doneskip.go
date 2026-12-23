@@ -846,3 +846,49 @@ func doneskipReportedAliasAfterRebinding(stop bool) {
 	}(p)
 	wg.Wait()
 }
+
+func doneskipReportedNewHolderPreservesGroup(active, stop bool) {
+	var wg sync.WaitGroup
+	holder := &doneHold{wg: &wg}
+	if active {
+		holder.wg.Add(1)
+		holder = &doneHold{wg: &wg}
+	}
+	go func() {
+		if !active || stop {
+			return // want "skips holder.wg.Done"
+		}
+		holder.wg.Done()
+	}()
+	wg.Wait()
+}
+
+func doneskipSilentAssignedFieldRegistration(stop bool) {
+	var first, second sync.WaitGroup
+	var holder doneHold
+	holder.wg = &first
+	holder.wg.Add(1)
+	holder.wg.Done()
+	holder.wg = &second
+	go func(local doneHold) {
+		if stop {
+			return
+		}
+		local.wg.Add(1)
+		local.wg.Done()
+	}(holder)
+}
+
+func doneskipSilentWholeHolderReplacement(stop bool) {
+	holder := doneHold{wg: new(sync.WaitGroup)}
+	holder.wg.Add(1)
+	holder.wg.Done()
+	holder = doneHold{wg: new(sync.WaitGroup)}
+	go func(local doneHold) {
+		if stop {
+			return
+		}
+		local.wg.Add(1)
+		local.wg.Done()
+	}(holder)
+}

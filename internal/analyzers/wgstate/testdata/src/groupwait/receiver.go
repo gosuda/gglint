@@ -238,3 +238,39 @@ func tryGoMultipleAssignmentUsesPriorReceiver() error {
 	})
 	return a.Wait()
 }
+
+func repeatedTryGoUsesLaterReceiver() error {
+	var a, b errgroup.Group
+	p := &a
+	for i := 0; i < 2; i++ {
+		started := make(chan struct{})
+		p, _ = &b, p.TryGo(func() error {
+			<-started
+			p = &b
+			return p.Wait() // want "so it waits for itself"
+		})
+		close(started)
+		if i == 0 {
+			_ = a.Wait()
+		}
+	}
+	return a.Wait()
+}
+
+func repeatedTryGoDifferentCallbackReceiver() error {
+	var a, b, c errgroup.Group
+	p := &a
+	for i := 0; i < 2; i++ {
+		started := make(chan struct{})
+		p, _ = &b, p.TryGo(func() error {
+			<-started
+			p = &c
+			return p.Wait()
+		})
+		close(started)
+		if i == 0 {
+			_ = a.Wait()
+		}
+	}
+	return a.Wait()
+}
