@@ -140,7 +140,9 @@ func blockHeaderTokensNear(tokens, lines []string, offset int, needle string) bo
 	if offset < 0 || offset >= len(lines) {
 		return false
 	}
-	candidate := nonCommentTokens(scanContentTokens(strings.TrimSpace(lines[offset])))
+	positionedLines := scanPositionedTokenLines(lines)
+	tokenLines := positionedTokenTexts(positionedLines)
+	candidate := tokenLines[offset]
 	needleTokens := nonCommentTokens(scanContentTokens(needle))
 	if contextSequenceOrdered(tokens, candidate, needleTokens, true) {
 		return true
@@ -149,9 +151,17 @@ func blockHeaderTokensNear(tokens, lines []string, offset int, needle string) bo
 		return contextTokensNear(tokens, lines, offset, true, needle)
 	}
 	for lineAt := offset - 1; lineAt >= 0; lineAt-- {
-		lineTokens := nonCommentTokens(scanContentTokens(strings.TrimSpace(lines[lineAt])))
-		for _, header := range tokenSubsequenceSpans(tokens, lineTokens) {
-			if openBlockAcrossLines(lines, lineAt, header, offset, needleTokens) {
+		for _, header := range tokenSubsequenceSpans(tokens, tokenLines[lineAt]) {
+			scan := blockScan{
+				lines:           lines,
+				positionedLines: positionedLines,
+				tokenLines:      tokenLines,
+				headerLine:      lineAt,
+				header:          header,
+				needleLine:      offset,
+				needleTokens:    needleTokens,
+			}
+			if scan.open() {
 				return true
 			}
 		}
@@ -160,35 +170,123 @@ func blockHeaderTokensNear(tokens, lines []string, offset int, needle string) bo
 }
 
 func openBlockAcrossLines(lines []string, headerLine int, header tokenSeqRange, needleLine int, needleTokens []string) bool {
-	headerTokens := nonCommentTokens(scanContentTokens(strings.TrimSpace(lines[headerLine])))
-	opening := openingBraceIndex(headerTokens, header)
+	positionedLines := scanPositionedTokenLines(lines)
+	scan := blockScan{
+		lines:           lines,
+		positionedLines: positionedLines,
+		tokenLines:      positionedTokenTexts(positionedLines),
+		headerLine:      headerLine,
+		header:          header,
+		needleLine:      needleLine,
+		needleTokens:    needleTokens,
+	}
+	return scan.open()
+}
+
+type blockScan struct {
+	lines           []string
+	positionedLines [][]positionedContentToken
+	tokenLines      [][]string
+	headerLine      int
+	header          tokenSeqRange
+	needleLine      int
+	needleTokens    []string
+}
+
+type blockScanState struct {
+	depth    int
+	controls []int
+}
+
+func (scan blockScan) open() bool {
+	headerTokens := scan.tokenLines[scan.headerLine]
+	opening := openingBraceIndex(headerTokens, scan.header)
 	if opening == len(headerTokens) {
 		return false
 	}
-	depth := 0
-	for lineAt := headerLine; lineAt <= needleLine; lineAt++ {
-		tokens := nonCommentTokens(scanContentTokens(strings.TrimSpace(lines[lineAt])))
-		start, end := scanBounds(lineAt, headerLine, header, needleLine, needleTokens, tokens)
-		if lineAt == headerLine && start < opening {
+	needleSpans := tokenSequenceSpans(scan.needleTokens, scan.tokenLines[scan.needleLine])
+	if parsed, contains := controlOwnership(scan.lines, scan.positionedLines, scan.headerLine, opening, scan.needleLine, needleSpans); parsed {
+		return contains
+	}
+	state := blockScanState{}
+	for lineAt := scan.headerLine; lineAt <= scan.needleLine; lineAt++ {
+		start, end := scanBounds(lineAt, scan.headerLine, scan.header, scan.needleLine, scan.needleTokens, scan.tokenLines[lineAt])
+		if lineAt == scan.headerLine && start < opening {
 			start = opening
 		}
-		for at := start; at < end; at++ {
-			switch tokens[at] {
-			case "{":
-				depth++
-			case "}":
-				depth--
-			}
-			if depth == 0 {
-				return false
-			}
+		var open bool
+		state, open = scan.scanLine(lineAt, opening, start, end, state)
+		if !open {
+			return false
 		}
 	}
-	return depth > 0
+	return state.depth > 0 && len(state.controls) == 0
+}
+
+func (scan blockScan) scanLine(lineAt, opening, start, end int, state blockScanState) (blockScanState, bool) {
+	tokens := scan.tokenLines[lineAt]
+	for at := start; at < end; at++ {
+		switch tokens[at] {
+		case "{":
+			state.depth++
+			if (lineAt != scan.headerLine || at != opening) && controlOpeningAt(scan.tokenLines, lineAt, at) {
+				state.controls = append(state.controls, state.depth)
+			}
+		case "}":
+			state.depth--
+			state.controls = openControlsAtDepth(state.controls, state.depth)
+		}
+		if state.depth == 0 {
+			return state, false
+		}
+	}
+	return state, true
+}
+
+func openControlsAtDepth(controls []int, depth int) []int {
+	for len(controls) != 0 && controls[len(controls)-1] > depth {
+		controls = controls[:len(controls)-1]
+	}
+	return controls
+}
+
+func controlOpeningAt(tokenLines [][]string, line, open int) bool {
+	for lineAt := line; lineAt >= 0 && lineAt >= line-8; lineAt-- {
+		start := len(tokenLines[lineAt]) - 1
+		if lineAt == line {
+			start = open - 1
+		}
+		segment, boundary := backwardControlSegment(tokenLines[lineAt], start)
+		if len(segment) != 0 {
+			return isControlKeyword(segment[0])
+		}
+		if boundary {
+			return false
+		}
+	}
+	return false
+}
+
+func backwardControlSegment(tokens []string, start int) (segment []string, boundary bool) {
+	for at := start; at >= 0; at-- {
+		if tokens[at] == ";" || tokens[at] == "{" || tokens[at] == "}" {
+			return segment, true
+		}
+		segment = append([]string{tokens[at]}, segment...)
+	}
+	return segment, false
+}
+
+func isControlKeyword(token string) bool {
+	switch token {
+	case "if", "for", "switch", "select", "else":
+		return true
+	}
+	return false
 }
 
 func openingBraceIndex(tokens []string, header tokenSeqRange) int {
-	for at := header.start; at < header.end && at < len(tokens); at++ {
+	for at := min(header.end, len(tokens)) - 1; at >= header.start; at-- {
 		if tokens[at] == "{" {
 			return at
 		}
@@ -396,36 +494,44 @@ func tokenSubsequenceSpans(needles, haystack []string) []tokenSeqRange {
 		return nil
 	}
 	var out []tokenSeqRange
+	search := subsequenceSearch{needles: needles, haystack: haystack, limit: 64}
 	for start, token := range haystack {
-		if !tokenTextsMatch(token, needles[0]) {
-			continue
-		}
-		if end, ok := tokenSubsequenceEnd(needles, haystack, start); ok {
-			out = append(out, tokenSeqRange{start: start, end: end})
+		if tokenTextsMatch(token, needles[0]) {
+			out = appendSubsequenceAt(out, start, search)
 		}
 	}
 	return out
 }
 
-func tokenSubsequenceEnd(needles, haystack []string, start int) (int, bool) {
-	at := start + 1
-	for index, needle := range needles[1:] {
-		if index == 0 {
-			if at >= len(haystack) || !tokenTextsMatch(haystack[at], needle) {
-				return 0, false
-			}
-			at++
-			continue
-		}
-		for at < len(haystack) && !tokenTextsMatch(haystack[at], needle) {
-			at++
-		}
-		if at == len(haystack) {
-			return 0, false
-		}
-		at++
+type subsequenceSearch struct {
+	needles  []string
+	haystack []string
+	limit    int
+}
+
+func appendSubsequenceAt(out []tokenSeqRange, start int, search subsequenceSearch) []tokenSeqRange {
+	if len(search.needles) == 1 {
+		return append(out, tokenSeqRange{start: start, end: start + 1})
 	}
-	return at, true
+	if start+1 >= len(search.haystack) || !tokenTextsMatch(search.haystack[start+1], search.needles[1]) {
+		return out
+	}
+	return appendSubsequenceTail(out, search, start, 2, start+2)
+}
+
+func appendSubsequenceTail(out []tokenSeqRange, search subsequenceSearch, start, needleAt, tokenAt int) []tokenSeqRange {
+	if len(out) >= search.limit {
+		return out
+	}
+	if needleAt == len(search.needles) {
+		return append(out, tokenSeqRange{start: start, end: tokenAt})
+	}
+	for at := tokenAt; at < len(search.haystack) && len(out) < search.limit; at++ {
+		if tokenTextsMatch(search.haystack[at], search.needles[needleAt]) {
+			out = appendSubsequenceTail(out, search, start, needleAt+1, at+1)
+		}
+	}
+	return out
 }
 
 func tokenTextsMatch(source, dest string) bool {
@@ -434,19 +540,35 @@ func tokenTextsMatch(source, dest string) bool {
 
 func openBlockContains(tokens []string, header, needle tokenSeqRange) bool {
 	depth := 0
+	var innerControls []int
 	opening := openingBraceIndex(tokens, header)
 	for at := opening; at < needle.start && at < len(tokens); at++ {
 		switch tokens[at] {
 		case "{":
 			depth++
+			if at != opening && controlOpening(tokens, at) {
+				innerControls = append(innerControls, depth)
+			}
 		case "}":
 			depth--
+			innerControls = openControlsAtDepth(innerControls, depth)
 		}
 		if depth == 0 {
 			return false
 		}
 	}
-	return depth > 0
+	return depth > 0 && len(innerControls) == 0
+}
+
+func controlOpening(tokens []string, open int) bool {
+	start := open - 1
+	for start >= 0 && tokens[start] != ";" && tokens[start] != "{" && tokens[start] != "}" {
+		start--
+	}
+	if start+1 >= open {
+		return false
+	}
+	return isControlKeyword(tokens[start+1])
 }
 
 func tokenSequenceSpans(needles, haystack []string) []tokenSeqRange {

@@ -771,3 +771,33 @@ func TestTwoDotRangeDoesNotReopenClosedBranchHeader(t *testing.T) {
 		t.Fatalf("credited a closed header after a later branch reopened the brace count: %v", got)
 	}
 }
+
+func TestTwoDotRangeKeepsCompactedCompositeLiteralBranch(t *testing.T) {
+	t.Chdir(t.TempDir())
+	base := "package p\n\nfunc f() {\n\tif a == ([1]int{1}) {\n\t\tbad(\"ready\")\n\t}\n\tif b {\n\t\tbad(\"TODO\")\n\t}\n}\n"
+	right := strings.Replace(base, "ready", "TODO", 1)
+	joined := "package p\n\nfunc f() {\n\tif a == ([1]int{1}) { bad(\"TODO\") }\n}\n"
+	if got := shortenedReplacementFindingsAtLine(t, base, right, joined, 4); len(got) != 1 {
+		t.Fatalf("dropped a diagnostic behind a compacted composite literal branch: %v", got)
+	}
+}
+
+func TestTwoDotRangeKeepsCompactedFunctionLiteralBranch(t *testing.T) {
+	t.Chdir(t.TempDir())
+	base := "package p\n\nfunc f() {\n\tif ok := func() bool { return true }(); ok {\n\t\tpanic(\"ready\")\n\t}\n\tif other {\n\t\tpanic(\"TODO\")\n\t}\n}\n"
+	right := strings.Replace(base, "ready", "TODO", 1)
+	joined := "package p\n\nfunc f() {\n\tif ok := func() bool { return true }(); ok { panic(\"TODO\") }\n}\n"
+	if got := shortenedReplacementFindingsAtLine(t, base, right, joined, 4); len(got) != 1 {
+		t.Fatalf("dropped a diagnostic behind a compacted function literal branch: %v", got)
+	}
+}
+
+func TestTwoDotRangeDropsDeletedDuplicateNestedInSurvivingBranch(t *testing.T) {
+	t.Chdir(t.TempDir())
+	base := "package p\n\nfunc f() {\n\tif a {\n\t\tbad(\"same\")\n\t}\n\tif a {\n\t\tbad(\"ready\")\n\t}\n}\n"
+	right := strings.Replace(base, "ready", "same", 1)
+	joined := "package p\n\nfunc f() {\n\tif a { // keep\n\t\tif b { bad(\"same\") }\n\t} // keep\n}\n"
+	if got := shortenedReplacementFindingsAtLine(t, base, right, joined, 5); len(got) != 0 {
+		t.Fatalf("kept a deleted diagnostic through a nested surviving duplicate: %v", got)
+	}
+}

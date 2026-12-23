@@ -120,3 +120,38 @@ func TestSelectedLineMappingReturnsCancellation(t *testing.T) {
 		t.Fatalf("mapSelectedLines error %v, want context.Canceled", err)
 	}
 }
+
+func TestOpenBlockAcrossLinesIgnoresRawStringBraces(t *testing.T) {
+	t.Parallel()
+	lines := []string{
+		"if a {",
+		"println(`",
+		"} else {",
+		"`)",
+		"println(1); panic(\"TODO\")",
+		"}",
+	}
+	headerTokens := nonCommentTokens(scanContentTokens(lines[0]))
+	headers := tokenSubsequenceSpans([]string{"if", "a", "{"}, headerTokens)
+	if len(headers) != 1 {
+		t.Fatalf("header matches = %d", len(headers))
+	}
+	needle := nonCommentTokens(scanContentTokens("panic(\"TODO\")"))
+	if !openBlockAcrossLines(lines, 0, headers[0], 4, needle) {
+		t.Fatalf("raw string braces closed the enclosing block")
+	}
+}
+
+func TestOpenBlockContainsUsesControlBraceAfterCompositeLiteral(t *testing.T) {
+	t.Parallel()
+	tokens := nonCommentTokens(scanContentTokens("if a == ([1]int{1}) { panic(\"TODO\") }"))
+	headerNeedle := nonCommentTokens(scanContentTokens("if a == ([1]int{1}) {"))
+	headers := tokenSubsequenceSpans(headerNeedle, tokens)
+	needles := tokenSequenceSpans(nonCommentTokens(scanContentTokens("panic(\"TODO\")")), tokens)
+	if len(headers) == 0 || len(needles) == 0 {
+		t.Fatalf("header matches = %d, needle matches = %d", len(headers), len(needles))
+	}
+	if !openBlockContains(tokens, headers[0], needles[0]) {
+		t.Fatalf("composite literal brace closed the control block before the call")
+	}
+}
