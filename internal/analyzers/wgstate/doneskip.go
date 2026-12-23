@@ -262,41 +262,9 @@ func spawnSetupReaches(pass *analysis.Pass, fn, site ast.Node, key flow.Key) ([]
 	search := setupSearch{info: pass.TypesInfo, graph: graph, site: site, key: key, root: fn}
 	ast.Inspect(fn, search.visit)
 	calls := slices.DeleteFunc(slices.Clone(search.calls), func(add *ast.CallExpr) bool {
-		return receiverReplacedBeforeSpawn(pass.TypesInfo, graph, fn, site, key, add)
+		return receiverReplacedBeforeSpawn(replacementCheck{info: pass.TypesInfo, files: pass.Files, graph: graph, site: site, key: key, add: add}, fn)
 	})
 	return calls, len(calls) != 0
-}
-
-func receiverReplacedBeforeSpawn(info *types.Info, graph *flow.Graph, fn, site ast.Node, key flow.Key, add *ast.CallExpr) bool {
-	replaced := false
-	ast.Inspect(fn, func(n ast.Node) bool {
-		if replaced {
-			return false
-		}
-		if lit, nested := n.(*ast.FuncLit); nested && lit != fn {
-			return false
-		}
-		assign, ok := n.(*ast.AssignStmt)
-		if ok && assignmentReplacesBeforeSpawn(info, graph, site, key, add, assign) {
-			replaced = true
-			return false
-		}
-		return true
-	})
-	return replaced
-}
-
-func assignmentReplacesBeforeSpawn(info *types.Info, graph *flow.Graph, site ast.Node, key flow.Key, add *ast.CallExpr, assign *ast.AssignStmt) bool {
-	if !graph.Reaches(add, assign, nil) || !graph.Dominates(assign, site) {
-		return false
-	}
-	for _, lhs := range assign.Lhs {
-		written, ok := flow.KeyOf(info, lhs)
-		if ok && overlappingKey(written, key) {
-			return true
-		}
-	}
-	return false
 }
 
 type setupSearch struct {

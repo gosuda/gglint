@@ -145,15 +145,19 @@ type bindingValue struct {
 // launch. A write that can intervene without dominating the launch makes the
 // receiver unknown rather than letting an old initializer stand in for it.
 func reachingBinding(pass *analysis.Pass, fn ast.Node, root types.Object, site ast.Node) (ast.Expr, bool) {
-	file := fileAt(pass.Files, site.Pos())
+	return searchBinding(pass.TypesInfo, pass.Files, flow.NewGraph(pass, fn), root, site)
+}
+
+func searchBinding(info *types.Info, files []*ast.File, graph *flow.Graph, root types.Object, site ast.Node) (ast.Expr, bool) {
+	file := fileAt(files, site.Pos())
 	if file == nil {
 		return nil, true
 	}
 	search := bindingSearch{
-		info:    pass.TypesInfo,
+		info:    info,
 		root:    root,
 		parents: parentMap(file),
-		graph:   flow.NewGraph(pass, fn),
+		graph:   graph,
 		site:    site,
 	}
 	ast.Inspect(file, search.visit)
@@ -194,7 +198,7 @@ func (s *bindingSearch) collectDecl(stmt *ast.DeclStmt) {
 }
 
 func (s *bindingSearch) collect(stmt ast.Stmt, lhs, rhs []ast.Expr) {
-	if stmt.Pos() >= s.site.Pos() {
+	if stmt.Pos() >= s.site.Pos() || expressionsContain(rhs, s.site) {
 		return
 	}
 	value := boundRHS(s.info, lhs, rhs, s.root)
@@ -240,6 +244,15 @@ func (s *bindingSearch) result() (ast.Expr, bool) {
 		return nil, false
 	}
 	return s.best.rhs, false
+}
+
+func expressionsContain(exprs []ast.Expr, node ast.Node) bool {
+	for _, expr := range exprs {
+		if expr.Pos() <= node.Pos() && node.End() <= expr.End() {
+			return true
+		}
+	}
+	return false
 }
 
 func fileAt(files []*ast.File, pos token.Pos) *ast.File {

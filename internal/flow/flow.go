@@ -622,23 +622,33 @@ func (g *Graph) Dominates(node, target ast.Node) bool {
 	if n == nil || t == nil {
 		return false
 	}
-	entry := g.entryNode()
-	if entry == nil {
+	entries := g.entryNodes()
+	if len(entries) == 0 || !g.reachesFromEntries(entries, t, nil) {
 		return false
 	}
-	if n == entry || n == t {
+	if n == t {
 		return true
 	}
-	return !g.reachWithStart(entry, t, func(candidate ast.Node) bool { return candidate == n })
+	avoid := func(candidate ast.Node) bool { return candidate == n }
+	return !g.reachesFromEntries(entries, t, avoid)
 }
 
-func (g *Graph) entryNode() ast.Node {
-	for _, block := range g.blocks {
-		if len(block.Nodes) != 0 {
-			return block.Nodes[0]
+func (g *Graph) reachesFromEntries(entries []ast.Node, target ast.Node, avoid func(ast.Node) bool) bool {
+	for _, entry := range entries {
+		if g.reachWithStart(entry, target, avoid) {
+			return true
 		}
 	}
-	return nil
+	return false
+}
+
+func (g *Graph) entryNodes() []ast.Node {
+	if len(g.blocks) == 0 {
+		return nil
+	}
+	var out []ast.Node
+	g.entries(g.blocks[0], map[*cfg.Block]bool{}, &out)
+	return out
 }
 
 func (g *Graph) reachWithStart(from, to ast.Node, avoid func(ast.Node) bool) bool {

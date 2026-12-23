@@ -770,3 +770,79 @@ func doneskipReportedSkippedReceiverReplacement(skip, stop bool) {
 	}(&wg)
 	wg.Wait()
 }
+
+func doneskipReportedLoopResetBeforeRegistration(stop bool) {
+	var holder doneHold
+	for range 2 {
+		holder.wg = new(sync.WaitGroup)
+		holder.wg.Add(1)
+		go func() {
+			if stop {
+				return // want "skips holder.wg.Done"
+			}
+			holder.wg.Done()
+		}()
+		holder.wg.Wait()
+	}
+}
+
+func doneskipReportedAliasPreservingAssignment(stop bool) {
+	var wg sync.WaitGroup
+	alias := &wg
+	p := &wg
+	p.Add(1)
+	p = alias
+	go func(local *sync.WaitGroup) {
+		if stop {
+			return // want "skips local.Done"
+		}
+		local.Done()
+	}(p)
+	wg.Wait()
+}
+
+func doneskipReportedAllocationBeforeRegistration(stop bool) {
+	var holder doneHold
+	holder.wg = new(sync.WaitGroup)
+	holder.wg.Add(1)
+	go func() {
+		if stop {
+			return // want "skips holder.wg.Done"
+		}
+		holder.wg.Done()
+	}()
+	holder.wg.Wait()
+}
+
+func doneskipReportedUnlaunchedReplacementClosure(stop bool) {
+	var holder doneHold
+	holder.wg = new(sync.WaitGroup)
+	replacement := func() {
+		holder.wg = new(sync.WaitGroup)
+	}
+	_ = replacement
+	holder.wg.Add(1)
+	go func() {
+		if stop {
+			return // want "skips holder.wg.Done"
+		}
+		holder.wg.Done()
+	}()
+	holder.wg.Wait()
+}
+
+func doneskipReportedAliasAfterRebinding(stop bool) {
+	var a, wg sync.WaitGroup
+	p := &a
+	p = &wg
+	alias := &wg
+	p.Add(1)
+	p = alias
+	go func(local *sync.WaitGroup) {
+		if stop {
+			return // want "skips local.Done"
+		}
+		local.Done()
+	}(p)
+	wg.Wait()
+}

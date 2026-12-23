@@ -215,3 +215,26 @@ launch:
 	})
 	return a.Wait()
 }
+
+func skippedConditionalLoopBeforeLaunch(skip bool, a, spare errgroup.Group) error {
+	p := &a
+	for skip {
+		p = &spare
+		return nil
+	}
+	p.Go(func() error {
+		p = &spare
+		return p.Wait()
+	})
+	return a.Wait()
+}
+
+func tryGoMultipleAssignmentUsesPriorReceiver() error {
+	var a, b errgroup.Group
+	p := &a
+	p, _ = &b, p.TryGo(func() error {
+		p = &b
+		return p.Wait()
+	})
+	return a.Wait()
+}
