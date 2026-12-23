@@ -195,3 +195,14 @@ func TestTokenSubsequenceBoundsFailedSearch(t *testing.T) {
 		t.Fatalf("impossible subsequence matched %d spans", len(spans))
 	}
 }
+
+func TestContextSequenceFindsLaterHeaderAfterIncompleteStart(t *testing.T) {
+	t.Parallel()
+	header := "if cfg.a && cfg.b && cfg.c && stop {"
+	tokens := nonCommentTokens(scanContentTokens(header))
+	candidate := nonCommentTokens(scanContentTokens("if cfg.a && cfg.b && cfg.c && wrong { cleanup() }; fmt.Printf(\"%d\", \"oops\"); println(\"next\"); " + header + " println(cfg.a) }"))
+	needle := nonCommentTokens(scanContentTokens("fmt.Printf(\"%d\", \"oops\")"))
+	if !contextSequenceOrdered(tokens, candidate, needle, false) {
+		t.Fatal("following header after an incomplete earlier start did not count as context")
+	}
+}
