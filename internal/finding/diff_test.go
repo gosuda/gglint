@@ -751,3 +751,23 @@ func TestTwoDotRangeDoesNotUseClosedEmptyBranchHeader(t *testing.T) {
 		t.Fatalf("used a closed empty branch header to keep a deleted duplicate diagnostic: %v", got)
 	}
 }
+
+func TestTwoDotRangeKeepsCompactedCallWhenHeaderStaysSeparate(t *testing.T) {
+	t.Chdir(t.TempDir())
+	base := "package p\n\nfunc f() {\n\tif a {\n\t\tpanic(\"ready\")\n\t}\n\tif a {\n\t\tpanic(\"TODO\")\n\t}\n}\n"
+	right := strings.Replace(base, "ready", "TODO", 1)
+	joined := "package p\n\nfunc f() {\n\tif a { // first\n\t\tpanic(\"TODO\"); println(1)\n\t}\n\tif a { // second\n\t\tpanic(\"TODO\"); println(2) }\n}\n"
+	if got := shortenedReplacementFindingsAtLine(t, base, right, joined, 5); len(got) != 1 {
+		t.Fatalf("dropped a compacted diagnostic whose header stayed on a separate line: %v", got)
+	}
+}
+
+func TestTwoDotRangeDoesNotReopenClosedBranchHeader(t *testing.T) {
+	t.Chdir(t.TempDir())
+	base := "package p\n\nfunc f() {\n\tif a {\n\t\tpanic(\"ready\")\n\t}\n\tif b {\n\t\tpanic(\"TODO\")\n\t}\n}\n"
+	right := strings.Replace(base, "ready", "TODO", 1)
+	joined := "package p\n\nfunc f() {\n\tif a {}\n\tif b && enabled {\n\t\tprintln(\"start\"); panic(\"TODO\") }\n}\n"
+	if got := shortenedReplacementFindingsAtLine(t, base, right, joined, 6); len(got) != 0 {
+		t.Fatalf("credited a closed header after a later branch reopened the brace count: %v", got)
+	}
+}

@@ -36,7 +36,7 @@ func compactHeaderConsistent(edit diffHunk, sourceOffset, destOffset int, needle
 	if len(candidate) <= len(needleTokens) {
 		return true
 	}
-	return contextSequenceOrdered(header, candidate, needleTokens, true)
+	return blockHeaderTokensNear(header, edit.destLines, destOffset, needle)
 }
 
 func contextualShortenedMatch(edit diffHunk, offset int, needle string, matches []int) (winner int, decisive bool) {
@@ -160,20 +160,40 @@ func blockHeaderTokensNear(tokens, lines []string, offset int, needle string) bo
 }
 
 func openBlockAcrossLines(lines []string, headerLine int, header tokenSeqRange, needleLine int, needleTokens []string) bool {
+	headerTokens := nonCommentTokens(scanContentTokens(strings.TrimSpace(lines[headerLine])))
+	opening := openingBraceIndex(headerTokens, header)
+	if opening == len(headerTokens) {
+		return false
+	}
 	depth := 0
 	for lineAt := headerLine; lineAt <= needleLine; lineAt++ {
 		tokens := nonCommentTokens(scanContentTokens(strings.TrimSpace(lines[lineAt])))
 		start, end := scanBounds(lineAt, headerLine, header, needleLine, needleTokens, tokens)
-		for _, token := range tokens[start:end] {
-			switch token {
+		if lineAt == headerLine && start < opening {
+			start = opening
+		}
+		for at := start; at < end; at++ {
+			switch tokens[at] {
 			case "{":
 				depth++
 			case "}":
 				depth--
 			}
+			if depth == 0 {
+				return false
+			}
 		}
 	}
 	return depth > 0
+}
+
+func openingBraceIndex(tokens []string, header tokenSeqRange) int {
+	for at := header.start; at < header.end && at < len(tokens); at++ {
+		if tokens[at] == "{" {
+			return at
+		}
+	}
+	return len(tokens)
 }
 
 func scanBounds(lineAt, headerLine int, header tokenSeqRange, needleLine int, needleTokens, tokens []string) (start, end int) {
@@ -414,12 +434,16 @@ func tokenTextsMatch(source, dest string) bool {
 
 func openBlockContains(tokens []string, header, needle tokenSeqRange) bool {
 	depth := 0
-	for _, token := range tokens[header.start:needle.start] {
-		switch token {
+	opening := openingBraceIndex(tokens, header)
+	for at := opening; at < needle.start && at < len(tokens); at++ {
+		switch tokens[at] {
 		case "{":
 			depth++
 		case "}":
 			depth--
+		}
+		if depth == 0 {
+			return false
 		}
 	}
 	return depth > 0
