@@ -123,6 +123,14 @@ func (s *session) finish(stdout, stderr io.Writer, findings []finding.Finding) i
 }
 
 func (s *session) lint(ctx context.Context, stderr io.Writer) ([]finding.Finding, error) {
+	rev := s.opts.newFromRev
+	if rev != "" {
+		resolved, err := finding.ResolveRevision(ctx, s.wd, rev)
+		if err != nil {
+			return nil, err
+		}
+		rev = resolved
+	}
 	inv, err := s.invocation()
 	if err != nil {
 		return nil, fmt.Errorf("internal: %w", err)
@@ -139,7 +147,7 @@ func (s *session) lint(ctx context.Context, stderr io.Writer) ([]finding.Finding
 	for i := range raw {
 		raw[i].Rule, raw[i].Check = rules.Token(raw[i].Rule, s.selected)
 	}
-	return finding.Prepare(ctx, raw, finding.Options{WorkDir: s.wd, Tests: s.cfg.Tests, NewFromRev: s.opts.newFromRev})
+	return finding.Prepare(ctx, raw, finding.Options{WorkDir: s.wd, Tests: s.cfg.Tests, NewFromRev: rev, AnalyzersFiltered: true})
 }
 
 // fix runs the fixer, surfaces every refused fix on stderr, and verifies the

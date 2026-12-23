@@ -112,6 +112,10 @@ func toFinding(analyzer string, d jsonDiagnostic) finding.Finding {
 		f.Fixable = f.Fixable || len(fix.Edits) > 0
 	}
 	for _, r := range d.Related {
+		if physical, ok := finding.DecodePhysicalPosition(r.Message); ok {
+			f.PhysicalPos = physical
+			continue
+		}
 		f.Related = append(f.Related, finding.Related{Position: parsePosition(r.Posn), Message: r.Message})
 	}
 	return f
