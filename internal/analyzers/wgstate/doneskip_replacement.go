@@ -77,7 +77,10 @@ func freshReplacementProven(check replacementCheck, replacement groupIdentity, a
 	if replacement.key.Root == nil {
 		return true
 	}
-	return replacement.alloc != nil && check.graph.Reaches(check.add, replacement.alloc, nil) && check.graph.Dominates(replacement.alloc, assign)
+	if replacement.alloc == nil || replacement.alloc.Pos() <= check.add.Pos() {
+		return false
+	}
+	return check.graph.Reaches(check.add, replacement.alloc, nil) && check.graph.Dominates(replacement.alloc, assign)
 }
 
 func projectedAssignmentRHS(assign *ast.AssignStmt, index int, written, receiver flow.Key) (ast.Expr, bool) {

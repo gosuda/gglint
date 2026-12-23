@@ -937,3 +937,34 @@ func doneskipSilentNamedFreshParameterReplacement(p *sync.WaitGroup, stop bool) 
 	}()
 	p.Wait()
 }
+
+func doneskipReportedLoopSameFreshReceiver(stop bool) {
+	for range 2 {
+		fresh := new(sync.WaitGroup)
+		p := fresh
+		p.Add(1)
+		p = fresh
+		go func() {
+			if stop {
+				return // want "skips p.Done"
+			}
+			p.Done()
+		}()
+		p.Wait()
+	}
+}
+
+func doneskipSilentLoopNewFreshReceiverAfterAdd(stop bool) {
+	var wg sync.WaitGroup
+	p := &wg
+	p.Add(1)
+	fresh := new(sync.WaitGroup)
+	p = fresh
+	go func() {
+		if stop {
+			return
+		}
+		p.Done()
+	}()
+	p.Wait()
+}
