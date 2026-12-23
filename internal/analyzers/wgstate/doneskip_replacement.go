@@ -69,14 +69,37 @@ func assignmentProvesDifferentReceiver(check replacementCheck, assign *ast.Assig
 	if replacement.class == identityFresh && freshReplacementProven(check, replacement, assign) {
 		return true
 	}
-	if replacement.class == identityOpaque {
+	current, currentOK := currentReceiverIdentity(check)
+	if !currentOK {
 		return false
 	}
-	current, ok := currentReceiverIdentity(check)
-	if !ok || current.class == identityOpaque {
+	if replacement.class == identityOpaque {
+		return parameterReplacesLocalValue(check, rhs, current)
+	}
+	if current.class == identityOpaque {
 		return false
 	}
 	return replacement.key != current.key
+}
+
+func parameterReplacesLocalValue(check replacementCheck, rhs ast.Expr, current groupIdentity) bool {
+	obj := unchangedParameterObject(check.info, check.files, rhs)
+	if obj == nil || !localValueIdentity(current) {
+		return false
+	}
+	return sameDirectFunction(check.info, check.files, obj, current.key.Root)
+}
+
+func unchangedParameterObject(info *types.Info, files []*ast.File, expr ast.Expr) types.Object {
+	id, ok := ast.Unparen(expr).(*ast.Ident)
+	if !ok {
+		return nil
+	}
+	obj := info.Uses[id]
+	if obj == nil || !declaredParameter(info, files, obj) || objectReassigned(info, files, obj) {
+		return nil
+	}
+	return obj
 }
 
 func freshReplacementProven(check replacementCheck, replacement groupIdentity, assign *ast.AssignStmt) bool {

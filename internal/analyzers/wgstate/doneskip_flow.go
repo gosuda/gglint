@@ -1,0 +1,305 @@
+package wgstate
+
+import (
+	"go/ast"
+	"go/types"
+
+	"github.com/gosuda/gglint/internal/flow"
+)
+
+type receiverFlow struct {
+	info      *types.Info
+	files     []*ast.File
+	lit       *ast.FuncLit
+	parameter flow.Key
+	actual    groupIdentity
+	current   receiverValue
+	env       map[types.Object]groupIdentity
+}
+
+type receiverValue struct {
+	identity  groupIdentity
+	different bool
+}
+
+func newReceiverFlow(info *types.Info, files []*ast.File, lit *ast.FuncLit, parameter, actual flow.Key) (*receiverFlow, bool) {
+	actualIdentity, ok := definedReceiverIdentity(info, files, actual)
+	if !ok {
+		return nil, false
+	}
+	return &receiverFlow{
+		info:      info,
+		files:     files,
+		lit:       lit,
+		parameter: parameter,
+		actual:    actualIdentity,
+		current:   receiverValue{identity: actualIdentity},
+		env:       make(map[types.Object]groupIdentity),
+	}, true
+}
+
+func (f *receiverFlow) applyAssignment(assign *ast.AssignStmt) {
+	if len(assign.Lhs) != len(assign.Rhs) {
+		if assignmentWritesKey(f.info, assign, f.parameter) {
+			f.unknownReceiver()
+		}
+		return
+	}
+	values, known := f.assignmentValues(assign)
+	for i, lhs := range assign.Lhs {
+		key, keyOK := flow.KeyOf(f.info, lhs)
+		if keyOK && overlappingKey(key, f.parameter) {
+			f.applyReceiverWrite(assign, i, key, values[i], known[i])
+			continue
+		}
+		f.rememberAlias(lhs, values[i], known[i])
+	}
+}
+
+func (f *receiverFlow) assignmentValues(assign *ast.AssignStmt) (values []groupIdentity, known []bool) {
+	values = make([]groupIdentity, len(assign.Rhs))
+	known = make([]bool, len(assign.Rhs))
+	for i, rhs := range assign.Rhs {
+		values[i], known[i] = f.identity(rhs)
+	}
+	return values, known
+}
+
+func (f *receiverFlow) applyReceiverWrite(assign *ast.AssignStmt, index int, written flow.Key, value groupIdentity, known bool) {
+	if written != f.parameter {
+		value, known = f.projectedIdentity(assign.Rhs[index], written, value, known)
+	}
+	if !known {
+		f.unknownReceiver()
+		return
+	}
+	f.current = replacementReceiverValue(value, f.current, f.actual)
+}
+
+func (f *receiverFlow) projectedIdentity(rhs ast.Expr, written flow.Key, value groupIdentity, known bool) (groupIdentity, bool) {
+	path, ok := receiverProjection(written, f.parameter)
+	if !ok {
+		return groupIdentity{}, false
+	}
+	if len(path) == 0 {
+		return value, known
+	}
+	projected := compositePathValue(f.info, rhs, path)
+	if projected == nil {
+		return groupIdentity{}, false
+	}
+	return f.identity(projected)
+}
+
+func (f *receiverFlow) rememberAlias(lhs ast.Expr, value groupIdentity, known bool) {
+	obj := assignmentObject(f.info, lhs)
+	if obj == nil {
+		return
+	}
+	if known {
+		f.env[obj] = value
+		return
+	}
+	delete(f.env, obj)
+}
+
+func assignmentObject(info *types.Info, expr ast.Expr) types.Object {
+	id, ok := ast.Unparen(expr).(*ast.Ident)
+	if !ok {
+		return nil
+	}
+	if obj := info.Defs[id]; obj != nil {
+		return obj
+	}
+	return info.Uses[id]
+}
+
+func (f *receiverFlow) unknownReceiver() {
+	f.current = receiverValue{identity: groupIdentity{class: identityOpaque}}
+}
+
+func replacementReceiverValue(next groupIdentity, current receiverValue, actual groupIdentity) receiverValue {
+	if sameReceiverIdentity(next, current.identity) {
+		return receiverValue{identity: next, different: current.different}
+	}
+	if sameReceiverIdentity(next, actual) {
+		return receiverValue{identity: next}
+	}
+	return receiverValue{identity: next, different: provenDifferentReceiver(next, actual)}
+}
+
+func sameReceiverIdentity(a, b groupIdentity) bool {
+	if a.key.Root != nil && a.key == b.key {
+		return true
+	}
+	return a.class == identityFresh && b.class == identityFresh && a.alloc != nil && a.alloc == b.alloc
+}
+
+func provenDifferentReceiver(replacement, current groupIdentity) bool {
+	if replacement.class == identityFresh {
+		return true
+	}
+	if parameterLocalDisjoint(replacement, current) {
+		return true
+	}
+	if uncertainIdentity(replacement) || uncertainIdentity(current) {
+		return false
+	}
+	return replacement.key.Root != nil && current.key.Root != nil && replacement.key != current.key
+}
+
+func parameterLocalDisjoint(a, b groupIdentity) bool {
+	return a.class == identityParameter && localValueIdentity(b) || b.class == identityParameter && localValueIdentity(a)
+}
+
+func uncertainIdentity(identity groupIdentity) bool {
+	return identity.class == identityOpaque || identity.class == identityParameter
+}
+
+func localValueIdentity(identity groupIdentity) bool {
+	if identity.class != identityAddress || identity.key.Path != "" || identity.key.Root == nil {
+		return false
+	}
+	obj, ok := identity.key.Root.(*types.Var)
+	if !ok {
+		return false
+	}
+	pkg := obj.Pkg()
+	return pkg == nil || obj.Parent() != pkg.Scope()
+}
+
+func (f *receiverFlow) identity(expr ast.Expr) (groupIdentity, bool) {
+	if key, ok := flow.KeyOf(f.info, expr); ok && key == f.parameter {
+		return f.current.identity, true
+	}
+	id, ok := ast.Unparen(expr).(*ast.Ident)
+	if !ok {
+		return assignedReceiverIdentity(f.info, f.files, expr)
+	}
+	if identity, ok := f.identIdentity(id); ok {
+		return identity, true
+	}
+	return assignedReceiverIdentity(f.info, f.files, expr)
+}
+
+func (f *receiverFlow) identIdentity(id *ast.Ident) (groupIdentity, bool) {
+	obj := assignmentObject(f.info, id)
+	if obj == nil {
+		return groupIdentity{}, false
+	}
+	if identity, ok := f.env[obj]; ok {
+		return identity, true
+	}
+	if !f.provenParameter(obj, f.actual.key.Root) {
+		return groupIdentity{}, false
+	}
+	key, ok := flow.KeyOf(f.info, id)
+	if !ok {
+		return groupIdentity{}, false
+	}
+	return groupIdentity{key: key, class: identityParameter}, true
+}
+
+func (f *receiverFlow) provenParameter(obj, local types.Object) bool {
+	if !unchangedOuterParameter(f.info, f.files, f.lit, obj) || local == nil {
+		return false
+	}
+	return sameDirectFunction(f.info, f.files, obj, local)
+}
+
+func unchangedOuterParameter(info *types.Info, files []*ast.File, lit *ast.FuncLit, obj types.Object) bool {
+	return obj != nil && !callbackParameter(info, lit, obj) && declaredParameter(info, files, obj) && !objectReassigned(info, files, obj)
+}
+
+func sameDirectFunction(info *types.Info, files []*ast.File, a, b types.Object) bool {
+	ownerA := directFunctionOwner(info, files, a)
+	ownerB := directFunctionOwner(info, files, b)
+	return ownerA != nil && ownerA == ownerB
+}
+
+func directFunctionOwner(info *types.Info, files []*ast.File, obj types.Object) ast.Node {
+	var owner ast.Node
+	for _, file := range files {
+		ast.Inspect(file, func(n ast.Node) bool {
+			fnType, body := functionParts(n)
+			if fnType == nil {
+				return true
+			}
+			if parametersDeclare(info, fnType.Params, obj) || directBodyDeclares(info, body, obj) {
+				owner = n
+				return false
+			}
+			return true
+		})
+		if owner != nil {
+			return owner
+		}
+	}
+	return nil
+}
+
+func functionParts(n ast.Node) (*ast.FuncType, *ast.BlockStmt) {
+	switch n := n.(type) {
+	case *ast.FuncDecl:
+		return n.Type, n.Body
+	case *ast.FuncLit:
+		return n.Type, n.Body
+	}
+	return nil, nil
+}
+
+func parametersDeclare(info *types.Info, params *ast.FieldList, obj types.Object) bool {
+	if params == nil {
+		return false
+	}
+	for _, field := range params.List {
+		for _, name := range field.Names {
+			if info.Defs[name] == obj {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func directBodyDeclares(info *types.Info, body *ast.BlockStmt, obj types.Object) bool {
+	if body == nil {
+		return false
+	}
+	found := false
+	ast.Inspect(body, func(inner ast.Node) bool {
+		if found {
+			return false
+		}
+		if _, nested := inner.(*ast.FuncLit); nested {
+			return false
+		}
+		if id, ok := inner.(*ast.Ident); ok && info.Defs[id] == obj {
+			found = true
+			return false
+		}
+		return true
+	})
+	return found
+}
+
+func declaredParameter(info *types.Info, files []*ast.File, obj types.Object) bool {
+	for _, file := range files {
+		declared := false
+		ast.Inspect(file, func(n ast.Node) bool {
+			if declared {
+				return false
+			}
+			fnType, _ := functionParts(n)
+			if fnType != nil && parametersDeclare(info, fnType.Params, obj) {
+				declared = true
+				return false
+			}
+			return true
+		})
+		if declared {
+			return true
+		}
+	}
+	return false
+}

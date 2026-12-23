@@ -1102,3 +1102,50 @@ func doneskipReportedRestoredOriginalGroup(stop bool) {
 	}(&wg)
 	wg.Wait()
 }
+
+func doneskipSafeReplacementCopiedThroughLocal(stop bool) {
+	var a, b sync.WaitGroup
+	a.Add(1)
+	go func(w *sync.WaitGroup) {
+		defer a.Done()
+		w = &b
+		saved := w
+		w = saved
+		if stop {
+			return
+		}
+		w.Add(1)
+		w.Done()
+	}(&a)
+	a.Wait()
+}
+
+func doneskipSafeReplacementSelfAssignment(stop bool) {
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func(w *sync.WaitGroup) {
+		defer wg.Done()
+		w = new(sync.WaitGroup)
+		w = w
+		if stop {
+			return
+		}
+		w.Add(1)
+		w.Done()
+	}(&wg)
+	wg.Wait()
+}
+
+func doneskipSafeIncomingParameterDistinctLocal(other *sync.WaitGroup, stop bool) {
+	var a sync.WaitGroup
+	p := &a
+	p.Add(1)
+	p = other
+	go func(w *sync.WaitGroup) {
+		if stop {
+			return
+		}
+		w.Add(1)
+		w.Done()
+	}(p)
+}

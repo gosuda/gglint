@@ -149,21 +149,46 @@ func receiverFieldType(current types.Type, name string) (types.Type, bool) {
 }
 
 func callbackReplacesKey(info *types.Info, files []*ast.File, lit *ast.FuncLit, graph *flow.Graph, done doneCall, actual flow.Key) bool {
-	var closest *ast.AssignStmt
+	flowState, ok := newReceiverFlow(info, files, lit, done.key, actual)
+	if !ok {
+		return false
+	}
+	for _, assign := range dominatingAssignments(lit, graph, done.node) {
+		flowState.applyAssignment(assign)
+	}
+	return flowState.current.different
+}
+
+func dominatingAssignments(lit *ast.FuncLit, graph *flow.Graph, site ast.Node) []*ast.AssignStmt {
+	var assignments []*ast.AssignStmt
 	ast.Inspect(lit.Body, func(n ast.Node) bool {
 		if _, nested := n.(*ast.FuncLit); nested {
 			return false
 		}
-		assign, ok := n.(*ast.AssignStmt)
-		if !ok || !graph.Dominates(assign, done.node) || !assignmentWritesKey(info, assign, done.key) {
-			return true
-		}
-		if closest == nil || graph.Dominates(closest, assign) {
-			closest = assign
+		if assign, ok := n.(*ast.AssignStmt); ok && graph.Dominates(assign, site) {
+			assignments = append(assignments, assign)
 		}
 		return true
 	})
-	return closest != nil && assignmentProvenReplacement(info, files, closest, done.key, actual)
+	slices.SortFunc(assignments, func(a, b *ast.AssignStmt) int {
+		if a == b {
+			return 0
+		}
+		if graph.Dominates(a, b) {
+			return -1
+		}
+		if graph.Dominates(b, a) {
+			return 1
+		}
+		if a.Pos() < b.Pos() {
+			return -1
+		}
+		if a.Pos() > b.Pos() {
+			return 1
+		}
+		return 0
+	})
+	return assignments
 }
 
 func assignmentWritesKey(info *types.Info, assign *ast.AssignStmt, key flow.Key) bool {
@@ -171,43 +196,6 @@ func assignmentWritesKey(info *types.Info, assign *ast.AssignStmt, key flow.Key)
 		written, ok := flow.KeyOf(info, lhs)
 		return ok && overlappingKey(written, key)
 	})
-}
-
-func assignmentProvenReplacement(info *types.Info, files []*ast.File, assign *ast.AssignStmt, parameter, actual flow.Key) bool {
-	if len(assign.Lhs) != len(assign.Rhs) {
-		return false
-	}
-	proven := false
-	for i, lhs := range assign.Lhs {
-		written, ok := flow.KeyOf(info, lhs)
-		if !ok || !overlappingKey(written, parameter) {
-			continue
-		}
-		rhs, ok := projectedAssignmentRHS(info, assign, i, written, parameter)
-		if !ok || !rhsProvenReplacement(info, files, rhs, parameter, actual) {
-			return false
-		}
-		proven = true
-	}
-	return proven
-}
-
-func rhsProvenReplacement(info *types.Info, files []*ast.File, rhs ast.Expr, parameter, actual flow.Key) bool {
-	if key, ok := flow.KeyOf(info, rhs); ok && (key == parameter || key == actual) {
-		return false
-	}
-	replacement, ok := assignedReceiverIdentity(info, files, rhs)
-	if !ok {
-		return false
-	}
-	if replacement.class == identityFresh {
-		return true
-	}
-	if replacement.class == identityOpaque {
-		return false
-	}
-	current, ok := definedReceiverIdentity(info, files, actual)
-	return ok && current.class != identityOpaque && replacement.key != current.key
 }
 
 func overlappingKey(a, b flow.Key) bool {

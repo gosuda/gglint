@@ -744,6 +744,7 @@ const (
 	identityOpaque identityClass = iota
 	identityFresh
 	identityAddress
+	identityParameter
 )
 
 type groupIdentity struct {
