@@ -282,21 +282,21 @@ func statementDominates(parents map[ast.Node]ast.Node, stmt, site ast.Node) bool
 
 func dominationAtBlock(parents map[ast.Node]ast.Node, stmt, cur ast.Node) (dominates, decided bool) {
 	parent := parents[cur]
-	block, ok := parent.(*ast.BlockStmt)
+	list, ok := stmtList(parent)
 	if !ok {
 		return false, false
 	}
-	before, after := statementIndices(block, stmt, cur)
+	before, after := statementIndices(parents, list, stmt, cur)
 	if before < 0 || after < 0 {
 		return false, false
 	}
 	return before < after, true
 }
 
-func statementIndices(block *ast.BlockStmt, stmt, cur ast.Node) (before, after int) {
+func statementIndices(parents map[ast.Node]ast.Node, list []ast.Stmt, stmt, cur ast.Node) (before, after int) {
 	before, after = -1, -1
-	for i, child := range block.List {
-		if child == stmt {
+	for i, child := range list {
+		if transparentlyContains(parents, child, stmt) {
 			before = i
 		}
 		if child == cur {
@@ -304,6 +304,19 @@ func statementIndices(block *ast.BlockStmt, stmt, cur ast.Node) (before, after i
 		}
 	}
 	return before, after
+}
+
+func transparentlyContains(parents map[ast.Node]ast.Node, ancestor, node ast.Node) bool {
+	for cur := node; cur != nil; cur = parents[cur] {
+		switch cur.(type) {
+		case *ast.FuncLit, *ast.IfStmt, *ast.ForStmt, *ast.RangeStmt, *ast.SwitchStmt, *ast.TypeSwitchStmt, *ast.SelectStmt, *ast.CaseClause, *ast.CommClause:
+			return false
+		}
+		if cur == ancestor {
+			return true
+		}
+	}
+	return false
 }
 
 func definingValue(info *types.Info, files []*ast.File, root types.Object) ast.Expr {

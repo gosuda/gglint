@@ -343,6 +343,47 @@ func doneskipSilentSelfRegisteredPassedGroup(wg *sync.WaitGroup, enabled bool) {
 	}()
 }
 
+func doneskipSilentSelfRegisteredPassedGroupPlainBlock(wg *sync.WaitGroup, stop bool) {
+	go func() {
+		if stop {
+			return
+		}
+		{
+			wg.Add(1)
+		}
+		defer wg.Done()
+		work()
+	}()
+}
+
+func doneskipSilentSelfRegisteredPassedGroupSwitch(wg *sync.WaitGroup, stop bool, mode int) {
+	go func() {
+		if stop {
+			return
+		}
+		switch mode {
+		case 1:
+			wg.Add(1)
+			defer wg.Done()
+			work()
+		}
+	}()
+}
+
+func doneskipSilentSelfRegisteredPassedGroupSelect(wg *sync.WaitGroup, stop bool, ch <-chan int) {
+	go func() {
+		if stop {
+			return
+		}
+		select {
+		case <-ch:
+			wg.Add(1)
+			defer wg.Done()
+			work()
+		}
+	}()
+}
+
 func doneskipReportedMutatedCountGuard(enabled bool) {
 	var wg sync.WaitGroup
 	n := 0
@@ -542,6 +583,34 @@ func doneskipReportedLoopGuardCarryover() {
 
 type doneHold struct {
 	wg *sync.WaitGroup
+}
+
+func doneskipReportedCopiedPointerField(stop bool) {
+	var wg sync.WaitGroup
+	holder := doneHold{wg: &wg}
+	holder.wg.Add(1)
+	go func(local doneHold) {
+		if stop {
+			return // want "skips local.wg.Done"
+		}
+		local.wg.Done()
+	}(holder)
+	wg.Wait()
+}
+
+func doneskipSilentCopiedPointerFieldReplaced(stop bool) {
+	var wg sync.WaitGroup
+	holder := doneHold{wg: &wg}
+	holder.wg.Add(1)
+	go func(local doneHold) {
+		if stop {
+			return
+		}
+		local.wg = new(sync.WaitGroup)
+		local.wg.Add(1)
+		local.wg.Done()
+	}(holder)
+	wg.Wait()
 }
 
 func doneskipSilentCopiedReceiverReplacement(stop bool) {

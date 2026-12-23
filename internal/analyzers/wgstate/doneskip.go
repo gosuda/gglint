@@ -5,6 +5,7 @@ import (
 	"go/constant"
 	"go/token"
 	"go/types"
+	"strings"
 
 	"golang.org/x/tools/go/analysis"
 	"golang.org/x/tools/go/analysis/passes/ctrlflow"
@@ -61,6 +62,9 @@ type setupEvidence struct {
 func doneSetup(pass *analysis.Pass, fn, site ast.Node, lit *ast.FuncLit, d doneCall) setupEvidence {
 	setupKey := d.key
 	if callbackParameter(pass.TypesInfo, lit, d.key.Root) {
+		if callbackReplacesKey(pass.TypesInfo, lit, d.key) {
+			return setupEvidence{}
+		}
 		actual, ok := spawnedArgumentKey(pass.TypesInfo, site, lit, d.key)
 		if !ok {
 			return setupEvidence{}
@@ -84,7 +88,7 @@ func spawnedArgumentKey(info *types.Info, site ast.Node, lit *ast.FuncLit, key f
 	if index < 0 || index >= len(goStmt.Call.Args) || parameterType == nil {
 		return flow.Key{}, false
 	}
-	if _, pointer := parameterType.Underlying().(*types.Pointer); !pointer {
+	if !copiedReceiverReference(parameterType, key.Path) {
 		return flow.Key{}, false
 	}
 	argKey, ok := flow.KeyOf(info, goStmt.Call.Args[index])
@@ -92,6 +96,83 @@ func spawnedArgumentKey(info *types.Info, site ast.Node, lit *ast.FuncLit, key f
 		return flow.Key{}, false
 	}
 	return flow.Key{Root: argKey.Root, Path: argKey.Path + key.Path}, true
+}
+
+func copiedReceiverReference(parameterType types.Type, path string) bool {
+	target, ok := receiverPathType(parameterType, path)
+	if !ok {
+		return false
+	}
+	_, pointer := target.Underlying().(*types.Pointer)
+	return pointer
+}
+
+func receiverPathType(parameterType types.Type, path string) (types.Type, bool) {
+	if path == "" {
+		return parameterType, true
+	}
+	current := parameterType
+	for name := range strings.SplitSeq(strings.TrimPrefix(path, "."), ".") {
+		var ok bool
+		current, ok = receiverFieldType(current, name)
+		if !ok {
+			return nil, false
+		}
+	}
+	return current, true
+}
+
+func receiverFieldType(current types.Type, name string) (types.Type, bool) {
+	current = types.Unalias(current)
+	for {
+		pointer, ok := current.Underlying().(*types.Pointer)
+		if !ok {
+			break
+		}
+		current = types.Unalias(pointer.Elem())
+	}
+	st, ok := current.Underlying().(*types.Struct)
+	if !ok {
+		return nil, false
+	}
+	for field := range st.Fields() {
+		if field.Name() == name {
+			return field.Type(), true
+		}
+	}
+	return nil, false
+}
+
+func callbackReplacesKey(info *types.Info, lit *ast.FuncLit, key flow.Key) bool {
+	replaced := false
+	ast.Inspect(lit.Body, func(n ast.Node) bool {
+		if replaced {
+			return false
+		}
+		if _, nested := n.(*ast.FuncLit); nested {
+			return false
+		}
+		assign, ok := n.(*ast.AssignStmt)
+		if !ok {
+			return true
+		}
+		for _, lhs := range assign.Lhs {
+			written, ok := flow.KeyOf(info, lhs)
+			if ok && overlappingKey(written, key) {
+				replaced = true
+				return false
+			}
+		}
+		return true
+	})
+	return replaced
+}
+
+func overlappingKey(a, b flow.Key) bool {
+	if a.Root != b.Root {
+		return false
+	}
+	return a.Path == b.Path || strings.HasPrefix(a.Path, b.Path+".") || strings.HasPrefix(b.Path, a.Path+".")
 }
 
 func spawnedParameter(info *types.Info, lit *ast.FuncLit, root types.Object) (int, types.Type) {
