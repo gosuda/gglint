@@ -153,7 +153,7 @@ func callbackReplacesKey(info *types.Info, files []*ast.File, lit *ast.FuncLit, 
 	for _, assign := range dominatingAssignments(lit, graph, done.node) {
 		flowState.applyAssignment(assign)
 	}
-	return flowState.current.different
+	return flowState.current.different && flowState.replacementStableAt(done)
 }
 
 func dominatingAssignments(lit *ast.FuncLit, graph *flow.Graph, site ast.Node) []*ast.AssignStmt {

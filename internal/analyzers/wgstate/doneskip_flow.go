@@ -9,15 +9,16 @@ import (
 )
 
 type receiverFlow struct {
-	info      *types.Info
-	files     []*ast.File
-	lit       *ast.FuncLit
-	graph     *flow.Graph
-	parameter flow.Key
-	actual    groupIdentity
-	current   receiverValue
-	env       map[types.Object]aliasBinding
-	writes    map[types.Object][]*ast.AssignStmt
+	info          *types.Info
+	files         []*ast.File
+	lit           *ast.FuncLit
+	graph         *flow.Graph
+	parameter     flow.Key
+	actual        groupIdentity
+	current       receiverValue
+	replacementAt *ast.AssignStmt
+	env           map[types.Object]aliasBinding
+	writes        map[types.Object][]ast.Node
 }
 
 type aliasBinding struct {
@@ -60,7 +61,7 @@ func (f *receiverFlow) applyAssignment(assign *ast.AssignStmt) {
 	for i, lhs := range assign.Lhs {
 		key, keyOK := flow.KeyOf(f.info, lhs)
 		if keyOK && overlappingKey(key, f.parameter) {
-			f.applyReceiverWrite(writeValues[i], writeKnown[i])
+			f.applyReceiverWrite(writeValues[i], writeKnown[i], assign)
 			continue
 		}
 		f.rememberAlias(lhs, assign, values[i], known[i])
@@ -89,12 +90,83 @@ func (f *receiverFlow) receiverWriteValues(assign *ast.AssignStmt, values []grou
 	return writeValues, writeKnown
 }
 
-func (f *receiverFlow) applyReceiverWrite(value groupIdentity, known bool) {
+func (f *receiverFlow) applyReceiverWrite(value groupIdentity, known bool, assign *ast.AssignStmt) {
 	if !known {
 		f.unknownReceiver()
 		return
 	}
 	f.current = replacementReceiverValue(value, f.current, f.actual)
+	if f.current.different {
+		f.replacementAt = assign
+	}
+}
+
+func (f *receiverFlow) replacementStableAt(done doneCall) bool {
+	stable := true
+	ast.Inspect(f.lit.Body, func(n ast.Node) bool {
+		if !stable {
+			return false
+		}
+		if _, nested := n.(*ast.FuncLit); nested {
+			return false
+		}
+		stable = f.stableWriteAt(n, done.node)
+		return stable
+	})
+	return stable
+}
+
+func (f *receiverFlow) stableWriteAt(n, done ast.Node) bool {
+	switch write := n.(type) {
+	case *ast.AssignStmt:
+		return !assignmentWritesKey(f.info, write, f.parameter) || f.writeCoveredByReplacement(write, done) || f.assignmentProvenDistinct(write)
+	case *ast.RangeStmt:
+		return f.rangeTargetsStable(write, done)
+	}
+	return true
+}
+
+func (f *receiverFlow) rangeTargetsStable(write *ast.RangeStmt, done ast.Node) bool {
+	for _, target := range rangeTargets(write) {
+		key, ok := flow.KeyOf(f.info, target)
+		if ok && overlappingKey(key, f.parameter) && !f.writeCoveredByReplacement(write, done) {
+			return false
+		}
+	}
+	return true
+}
+
+func (f *receiverFlow) writeCoveredByReplacement(write, done ast.Node) bool {
+	if f.graph.Dominates(write, done) || !f.graph.Reaches(write, done, nil) {
+		return true
+	}
+	if f.replacementAt == nil {
+		return false
+	}
+	return !f.graph.Reaches(write, done, func(n ast.Node) bool {
+		return f.graph.SameNode(n, f.replacementAt)
+	})
+}
+
+func (f *receiverFlow) assignmentProvenDistinct(assign *ast.AssignStmt) bool {
+	if len(assign.Lhs) != len(assign.Rhs) {
+		return false
+	}
+	for i, lhs := range assign.Lhs {
+		written, ok := flow.KeyOf(f.info, lhs)
+		if !ok || !overlappingKey(written, f.parameter) {
+			continue
+		}
+		rhs, ok := projectedAssignmentRHS(f.info, assign, i, written, f.parameter)
+		if !ok {
+			return false
+		}
+		identity, known := f.localIdentity(assignedReceiverIdentity(f.info, f.files, rhs))
+		if !known || sameReceiverIdentity(identity, f.actual) || !provenDifferentReceiver(identity, f.actual) {
+			return false
+		}
+	}
+	return true
 }
 
 func (f *receiverFlow) projectedIdentity(rhs ast.Expr, written flow.Key, value groupIdentity, known bool, site ast.Node) (groupIdentity, bool) {
@@ -124,24 +196,33 @@ func (f *receiverFlow) rememberAlias(lhs ast.Expr, assign *ast.AssignStmt, value
 	delete(f.env, obj)
 }
 
-func aliasWrites(info *types.Info, lit *ast.FuncLit) map[types.Object][]*ast.AssignStmt {
-	writes := make(map[types.Object][]*ast.AssignStmt)
+func aliasWrites(info *types.Info, lit *ast.FuncLit) map[types.Object][]ast.Node {
+	writes := make(map[types.Object][]ast.Node)
 	ast.Inspect(lit.Body, func(n ast.Node) bool {
 		if _, nested := n.(*ast.FuncLit); nested {
 			return false
 		}
-		assign, ok := n.(*ast.AssignStmt)
-		if !ok {
-			return true
-		}
-		for _, lhs := range assign.Lhs {
-			if obj := assignmentObject(info, lhs); obj != nil {
-				writes[obj] = append(writes[obj], assign)
-			}
-		}
+		recordAliasWrite(info, writes, n)
 		return true
 	})
 	return writes
+}
+
+func recordAliasWrite(info *types.Info, writes map[types.Object][]ast.Node, n ast.Node) {
+	switch n := n.(type) {
+	case *ast.AssignStmt:
+		recordAliasTargets(info, writes, n.Lhs, n)
+	case *ast.RangeStmt:
+		recordAliasTargets(info, writes, rangeTargets(n), n)
+	}
+}
+
+func recordAliasTargets(info *types.Info, writes map[types.Object][]ast.Node, targets []ast.Expr, write ast.Node) {
+	for _, lhs := range targets {
+		if obj := assignmentObject(info, lhs); obj != nil {
+			writes[obj] = append(writes[obj], write)
+		}
+	}
 }
 
 func assignmentObject(info *types.Info, expr ast.Expr) types.Object {
@@ -177,8 +258,14 @@ func sameReceiverIdentity(a, b groupIdentity) bool {
 }
 
 func provenDifferentReceiver(replacement, current groupIdentity) bool {
-	if replacement.class == identityFresh || replacement.class == identityDistinct {
+	if replacement.class == identityDistinct {
 		return true
+	}
+	if replacement.class == identityFresh {
+		if replacement.local {
+			return true
+		}
+		return !uncertainIdentity(current)
 	}
 	if parameterLocalDisjoint(replacement, current) {
 		return true
@@ -215,12 +302,19 @@ func (f *receiverFlow) identity(expr ast.Expr, site ast.Node) (groupIdentity, bo
 	}
 	id, ok := ast.Unparen(expr).(*ast.Ident)
 	if !ok {
-		return assignedReceiverIdentity(f.info, f.files, expr)
+		return f.localIdentity(assignedReceiverIdentity(f.info, f.files, expr))
 	}
 	if identity, ok := f.identIdentity(id, site); ok {
-		return identity, true
+		return f.localIdentity(identity, true)
 	}
-	return assignedReceiverIdentity(f.info, f.files, expr)
+	return f.localIdentity(assignedReceiverIdentity(f.info, f.files, expr))
+}
+
+func (f *receiverFlow) localIdentity(identity groupIdentity, known bool) (groupIdentity, bool) {
+	if known && identity.class == identityFresh && identity.alloc != nil && f.lit.Pos() <= identity.alloc.Pos() && identity.alloc.End() <= f.lit.End() {
+		identity.local = true
+	}
+	return identity, known
 }
 
 func (f *receiverFlow) identIdentity(id *ast.Ident, site ast.Node) (groupIdentity, bool) {
@@ -248,25 +342,33 @@ func (f *receiverFlow) identIdentity(id *ast.Ident, site ast.Node) (groupIdentit
 }
 
 func (f *receiverFlow) aliasProvenDistinct(obj types.Object, binding aliasBinding, site ast.Node) bool {
-	if !provenDifferentReceiver(binding.identity, f.actual) {
+	if sameReceiverIdentity(binding.identity, f.actual) || !provenDifferentReceiver(binding.identity, f.actual) {
 		return false
 	}
 	for _, write := range f.writes[obj] {
-		if write == binding.at {
-			continue
-		}
-		crossesBinding := func(n ast.Node) bool {
-			return f.graph.SameNode(n, binding.at)
-		}
-		if !f.graph.Reaches(write, site, crossesBinding) {
-			continue
-		}
-		identity, ok := f.writtenAliasIdentity(write, obj)
-		if !ok || !provenDifferentReceiver(identity, f.actual) {
+		if !f.aliasWriteDistinct(write, obj, binding, site) {
 			return false
 		}
 	}
 	return true
+}
+
+func (f *receiverFlow) aliasWriteDistinct(write ast.Node, obj types.Object, binding aliasBinding, site ast.Node) bool {
+	if write == binding.at {
+		return true
+	}
+	crossesBinding := func(n ast.Node) bool {
+		return f.graph.SameNode(n, binding.at)
+	}
+	if !f.graph.Reaches(write, site, crossesBinding) {
+		return true
+	}
+	assign, ok := write.(*ast.AssignStmt)
+	if !ok {
+		return false
+	}
+	identity, ok := f.writtenAliasIdentity(assign, obj)
+	return ok && !sameReceiverIdentity(identity, f.actual) && provenDifferentReceiver(identity, f.actual)
 }
 
 func (f *receiverFlow) writtenAliasIdentity(assign *ast.AssignStmt, obj types.Object) (groupIdentity, bool) {

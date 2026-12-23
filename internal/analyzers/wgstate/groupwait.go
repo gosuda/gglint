@@ -562,18 +562,6 @@ func (s *bindingSearch) result() (ast.Expr, bool) {
 	return s.best.rhs, s.uncertain
 }
 
-func (s *bindingSearch) bestCanBypassInterference() bool {
-	if s.graph == nil || len(s.interfering) == 0 {
-		return false
-	}
-	if slices.ContainsFunc(s.interfering, func(write ast.Node) bool { return conditionallyInvokedWrite(s.parents, write) }) {
-		return true
-	}
-	return s.graph.Reaches(s.best.stmt, s.site, func(n ast.Node) bool {
-		return slices.ContainsFunc(s.interfering, func(write ast.Node) bool { return s.graph.SameNode(n, write) })
-	})
-}
-
 func expressionsContain(exprs []ast.Expr, node ast.Node) bool {
 	for _, expr := range exprs {
 		if expr.Pos() <= node.Pos() && node.End() <= expr.End() {
@@ -780,6 +768,7 @@ type groupIdentity struct {
 	key   flow.Key
 	class identityClass
 	alloc ast.Expr
+	local bool
 }
 
 func resolveIdentIdentity(info *types.Info, files []*ast.File, id *ast.Ident, depth int) (groupIdentity, bool) {
@@ -808,6 +797,9 @@ func resolveBoundIdentity(info *types.Info, files []*ast.File, key flow.Key, bou
 	case *ast.UnaryExpr:
 		if x.Op != token.AND {
 			return groupIdentity{}, false
+		}
+		if _, ok := ast.Unparen(x.X).(*ast.CompositeLit); ok {
+			return groupIdentity{key: key, class: identityFresh, alloc: x}, true
 		}
 		pointee, ok := flow.KeyOf(info, x.X)
 		if !ok {

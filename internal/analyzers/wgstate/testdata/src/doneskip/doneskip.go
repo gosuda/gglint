@@ -1278,3 +1278,108 @@ func doneskipSafeMergedFreshAliasReplacement(choose, stop bool) {
 	}(&caller)
 	caller.Wait()
 }
+
+func doneskipReportedConditionalReceiverRestore(restore, stop bool) {
+	var wg, spare sync.WaitGroup
+	p := &spare
+	p = &wg
+	p.Add(1)
+	go func(w *sync.WaitGroup) {
+		saved := w
+		w = new(sync.WaitGroup)
+		if restore {
+			w = saved
+		}
+		if stop {
+			return // want "skips w.Done"
+		}
+		w.Done()
+	}(p)
+	wg.Wait()
+}
+
+func doneskipReportedRangeAliasRestore(choose, stop bool) {
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func(w *sync.WaitGroup) {
+		target := new(sync.WaitGroup)
+		if choose {
+			target = new(sync.WaitGroup)
+		}
+		for _, target = range []*sync.WaitGroup{w} {
+		}
+		w = target
+		if stop {
+			return // want "skips w.Done"
+		}
+		w.Done()
+	}(&wg)
+	wg.Wait()
+}
+
+func doneskipSilentLiteralReplacement(stop bool) {
+	var original sync.WaitGroup
+	p := &original
+	p.Add(1)
+	p.Done()
+	p = &sync.WaitGroup{}
+	go func() {
+		if stop {
+			return
+		}
+		p.Add(1)
+		p.Done()
+	}()
+	p.Wait()
+}
+
+func doneskipSilentAlternateFreshReplacement(useAlternate, stop bool) {
+	var original sync.WaitGroup
+	p := &original
+	p.Add(1)
+	p.Done()
+	p = new(sync.WaitGroup)
+	if useAlternate {
+		p = new(sync.WaitGroup)
+	}
+	go func() {
+		if stop {
+			return
+		}
+		p.Add(1)
+		p.Done()
+	}()
+	p.Wait()
+}
+
+func doneskipReportedUnstableIncomingFreshAlias(stop bool) {
+	fresh := new(sync.WaitGroup)
+	p := fresh
+	p = p
+	p.Add(1)
+	go func(w *sync.WaitGroup) {
+		w = fresh
+		if stop {
+			return // want "skips w.Done"
+		}
+		w.Done()
+	}(p)
+	p.Wait()
+}
+
+func doneskipReportedAliasRestoredOriginalAllocation(restore, stop bool) {
+	caller := new(sync.WaitGroup)
+	caller.Add(1)
+	go func(w *sync.WaitGroup) {
+		target := new(sync.WaitGroup)
+		if restore {
+			target = caller
+		}
+		w = target
+		if stop {
+			return // want "skips w.Done"
+		}
+		w.Done()
+	}(caller)
+	caller.Wait()
+}

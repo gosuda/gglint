@@ -506,3 +506,40 @@ func directLiteralRestoredOuterWriteSelfWait() error {
 	}()
 	return a.Wait()
 }
+
+func exhaustiveConditionalRebindingBeforeLaunch(switchGroup bool) error {
+	var a, b errgroup.Group
+	p := &a
+	func() {
+		if switchGroup {
+			func() { p = &b }()
+		} else {
+			p = &b
+		}
+	}()
+	func() {
+		p.Go(func() error {
+			p = &a
+			return p.Wait()
+		})
+	}()
+	return a.Wait()
+}
+
+func optionalThenUnconditionalRebindingBeforeLaunch(switchGroup bool) error {
+	var a, b, c errgroup.Group
+	p := &a
+	func() {
+		if switchGroup {
+			func() { p = &b }()
+		}
+		func() { p = &c }()
+	}()
+	func() {
+		p.Go(func() error {
+			p = &a
+			return p.Wait()
+		})
+	}()
+	return a.Wait()
+}

@@ -67,7 +67,7 @@ func assignmentProvesDifferentReceiver(check replacementCheck, assign *ast.Assig
 		return false
 	}
 	if replacement.class == identityFresh {
-		return freshReplacementProven(check, replacement, assign) && freshReplacementAtSpawn(check, replacement)
+		return freshReplacementProven(check, replacement, assign) && freshReplacementAtSpawn(check, replacement, assign)
 	}
 	return nonFreshReplacementAtSpawn(check, rhs, replacement)
 }
@@ -186,9 +186,51 @@ func currentReceiverIdentity(check replacementCheck) (groupIdentity, bool) {
 	return receiverIdentityAt(check, check.add)
 }
 
-func freshReplacementAtSpawn(check replacementCheck, replacement groupIdentity) bool {
+func freshReplacementAtSpawn(check replacementCheck, replacement groupIdentity, assign *ast.AssignStmt) bool {
 	final, ok := receiverIdentityAt(check, check.site)
-	return ok && sameReceiverIdentity(final, replacement)
+	if ok && sameReceiverIdentity(final, replacement) {
+		return true
+	}
+	return laterWritesStayFresh(check, assign)
+}
+
+func laterWritesStayFresh(check replacementCheck, replacementWrite *ast.AssignStmt) bool {
+	staysFresh := true
+	for _, file := range check.files {
+		ast.Inspect(file, func(n ast.Node) bool {
+			if !staysFresh {
+				return false
+			}
+			assign, ok := n.(*ast.AssignStmt)
+			if !ok || assign == replacementWrite || !assignmentOverlapsKey(check.info, assign.Lhs, check.key) {
+				return true
+			}
+			if !check.graph.Reaches(replacementWrite, assign, nil) || !check.graph.Reaches(assign, check.site, nil) {
+				return true
+			}
+			staysFresh = assignmentWritesFresh(check, assign)
+			return staysFresh
+		})
+	}
+	return staysFresh
+}
+
+func assignmentWritesFresh(check replacementCheck, assign *ast.AssignStmt) bool {
+	for index, lhs := range assign.Lhs {
+		written, ok := flow.KeyOf(check.info, lhs)
+		if !ok || !overlappingKey(written, check.key) {
+			continue
+		}
+		rhs, ok := projectedAssignmentRHS(check.info, assign, index, written, check.key)
+		if !ok {
+			return false
+		}
+		identity, ok := assignedReceiverIdentity(check.info, check.files, rhs)
+		if !ok || identity.class != identityFresh {
+			return false
+		}
+	}
+	return true
 }
 
 func receiverStillDifferentAtSpawn(check replacementCheck, current groupIdentity) bool {

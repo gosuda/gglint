@@ -48,21 +48,17 @@ func unconditionalBlockPosition(block *ast.BlockStmt, cur ast.Node) bool {
 	if index < 0 {
 		return false
 	}
-	return !slices.ContainsFunc(block.List[:index], func(stmt ast.Stmt) bool { return !simpleStraightLineStatement(stmt) })
+	return !slices.ContainsFunc(block.List[:index], func(stmt ast.Stmt) bool { return containsControlExit(stmt) })
 }
 
-func simpleStraightLineStatement(stmt ast.Stmt) bool {
-	switch stmt.(type) {
-	case *ast.AssignStmt, *ast.DeclStmt, *ast.ExprStmt, *ast.IncDecStmt, *ast.EmptyStmt:
-		return !containsCall(stmt)
-	}
-	return false
-}
-
-func containsCall(node ast.Node) bool {
+func containsControlExit(node ast.Node) bool {
 	found := false
 	ast.Inspect(node, func(n ast.Node) bool {
-		if _, ok := n.(*ast.CallExpr); ok {
+		if _, nested := n.(*ast.FuncLit); nested && n != node {
+			return false
+		}
+		switch n.(type) {
+		case *ast.ReturnStmt, *ast.BranchStmt:
 			found = true
 		}
 		return !found
@@ -70,32 +66,162 @@ func containsCall(node ast.Node) bool {
 	return found
 }
 
-func conditionallyInvokedWrite(parents map[ast.Node]ast.Node, write ast.Node) bool {
-	invocation, _ := synchronousInvocation(parents, write)
-	for invocation != nil {
-		conditional, lit := conditionalInvocationBoundary(parents, invocation)
-		if conditional {
+func unavoidableWriteProjection(parents map[ast.Node]ast.Node, write ast.Node) ast.Node {
+	projection := write
+	for {
+		lit := enclosingFuncLiteral(parents, projection)
+		if lit == nil {
+			return projection
+		}
+		invocation, nested := synchronousInvocation(parents, projection)
+		if invocation == nil {
+			return nil
+		}
+		if !nested {
+			return invocation
+		}
+		stmt := surroundingStatement(parents, invocation)
+		stmtNode, ok := stmt.(ast.Stmt)
+		if !ok || !unconditionalLiteralStatement(parents, stmtNode) {
+			return nil
+		}
+		projection = invocation
+	}
+}
+
+func writesCoverComplementaryBranches(parents map[ast.Node]ast.Node, writes []ast.Node) bool {
+	seen := make(map[*ast.IfStmt]map[bool]bool)
+	for _, write := range writes {
+		stmt, thenBranch := controllingIfBranch(parents, write)
+		if stmt == nil {
+			continue
+		}
+		branches := seen[stmt]
+		if branches == nil {
+			branches = make(map[bool]bool)
+			seen[stmt] = branches
+		}
+		branches[thenBranch] = true
+		if branches[true] && branches[false] {
 			return true
 		}
-		if lit == nil {
-			return false
-		}
-		invocation, _ = synchronousInvocation(parents, lit)
 	}
 	return false
 }
 
-func conditionalInvocationBoundary(parents map[ast.Node]ast.Node, invocation *ast.CallExpr) (bool, *ast.FuncLit) {
-	for cur := parents[invocation]; cur != nil; cur = parents[cur] {
-		if controlBoundary(cur) {
-			return true, nil
+func controllingIfBranch(parents map[ast.Node]ast.Node, write ast.Node) (*ast.IfStmt, bool) {
+	current := write
+	for current != nil {
+		branch, then, found := directIfBranch(parents, current)
+		if found {
+			return branch, then
 		}
-		switch fn := cur.(type) {
-		case *ast.FuncDecl:
-			return false, nil
-		case *ast.FuncLit:
-			return false, fn
+		lit := enclosingFuncLiteral(parents, current)
+		if lit == nil {
+			return nil, false
+		}
+		invocation, _ := synchronousInvocation(parents, current)
+		if invocation == nil {
+			return nil, false
+		}
+		current = invocation
+	}
+	return nil, false
+}
+
+func directIfBranch(parents map[ast.Node]ast.Node, node ast.Node) (*ast.IfStmt, bool, bool) {
+	for cur, child := parents[node], node; cur != nil; cur, child = parents[cur], cur {
+		if branch, then, found := ifBranchChild(cur, child); found {
+			return branch, then, true
+		}
+		if branchSearchBoundary(cur) {
+			return nil, false, false
 		}
 	}
-	return false, nil
+	return nil, false, false
+}
+
+func ifBranchChild(cur, child ast.Node) (*ast.IfStmt, bool, bool) {
+	branch, ok := cur.(*ast.IfStmt)
+	if !ok {
+		return nil, false, false
+	}
+	if branch.Body == child {
+		return branch, true, true
+	}
+	if branch.Else == child {
+		return branch, false, true
+	}
+	return nil, false, true
+}
+
+func branchSearchBoundary(cur ast.Node) bool {
+	if controlBoundary(cur) {
+		return true
+	}
+	switch cur.(type) {
+	case *ast.FuncLit, *ast.FuncDecl:
+		return true
+	}
+	return false
+}
+
+func loopWriteCanReenterLaunch(parents map[ast.Node]ast.Node, write, site ast.Node) bool {
+	loop := enclosingLoopStmt(parents, write)
+	if loop == nil {
+		return false
+	}
+	for cur := site; cur != nil; cur = parents[cur] {
+		if cur == loop {
+			return true
+		}
+	}
+	return false
+}
+
+func enclosingLoopStmt(parents map[ast.Node]ast.Node, node ast.Node) ast.Node {
+	for cur := parents[node]; cur != nil; cur = parents[cur] {
+		switch cur.(type) {
+		case *ast.ForStmt, *ast.RangeStmt:
+			return cur
+		case *ast.FuncDecl, *ast.FuncLit:
+			return nil
+		}
+	}
+	return nil
+}
+
+func (s *bindingSearch) bestCanBypassInterference() bool {
+	graph := s.graph
+	site := s.site
+	if s.best != nil && s.outsideGraph(s.best.stmt) {
+		if s.outerGraph == nil {
+			return false
+		}
+		graph = s.outerGraph
+		site = s.outerSite
+	}
+	if graph == nil || len(s.interfering) == 0 {
+		return false
+	}
+	if writesCoverComplementaryBranches(s.parents, s.interfering) {
+		return false
+	}
+	if slices.ContainsFunc(s.interfering, func(write ast.Node) bool { return loopWriteCanReenterLaunch(s.parents, write, site) }) {
+		return false
+	}
+	avoided := unavoidableWriteProjections(s.parents, s.interfering)
+	return graph.Reaches(s.best.stmt, site, func(n ast.Node) bool {
+		return slices.ContainsFunc(avoided, func(write ast.Node) bool { return graph.SameNode(n, write) })
+	})
+}
+
+func unavoidableWriteProjections(parents map[ast.Node]ast.Node, writes []ast.Node) []ast.Node {
+	avoided := make([]ast.Node, 0, len(writes))
+	for _, write := range writes {
+		if projection := unavoidableWriteProjection(parents, write); projection != nil {
+			avoided = append(avoided, projection)
+		}
+	}
+	return avoided
 }
