@@ -645,3 +645,128 @@ func doneskipSilentCopiedReceiverHiddenRelease(stop bool) {
 	}(holder)
 	wg.Wait()
 }
+
+type doneValueHolder struct {
+	wg sync.WaitGroup
+}
+
+func doneskipReportedStructPointerReceiver(stop bool) {
+	var holder doneValueHolder
+	holder.wg.Add(1)
+	go func(local *doneValueHolder) {
+		if stop {
+			return // want "skips local.wg.Done"
+		}
+		local.wg.Done()
+	}(&holder)
+	holder.wg.Wait()
+}
+
+type doneNestedPointerHolder struct {
+	inner *doneValueHolder
+}
+
+func doneskipReportedCopiedNestedPointerReceiver(stop bool) {
+	var holder doneValueHolder
+	outer := doneNestedPointerHolder{inner: &holder}
+	outer.inner.wg.Add(1)
+	go func(local doneNestedPointerHolder) {
+		if stop {
+			return // want "skips local.inner.wg.Done"
+		}
+		local.inner.wg.Done()
+	}(outer)
+	holder.wg.Wait()
+}
+
+func doneskipReportedLateReceiverReassignment(stop bool) {
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func(local *sync.WaitGroup) {
+		if stop {
+			return // want "skips local.Done"
+		}
+		local.Done()
+		local = new(sync.WaitGroup)
+	}(&wg)
+	wg.Wait()
+}
+
+func doneskipReportedConditionalReceiverReassignment(reset, stop bool) {
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func(local *sync.WaitGroup) {
+		if reset {
+			local = new(sync.WaitGroup)
+		}
+		if stop {
+			return // want "skips local.Done"
+		}
+		local.Done()
+	}(&wg)
+	wg.Wait()
+}
+
+func doneskipSilentDominatingReceiverReplacement(stop bool) {
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func(local *sync.WaitGroup) {
+		local = new(sync.WaitGroup)
+		if stop {
+			return
+		}
+		local.Done()
+	}(&wg)
+	wg.Wait()
+}
+
+func doneskipReportedCallerCaseBeforeSelfRegisteredCase(stop, self bool) {
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		switch {
+		case stop:
+			return // want "skips wg.Done"
+		case self:
+			wg.Done()
+		default:
+			wg.Add(1)
+			wg.Done()
+		}
+	}()
+	wg.Wait()
+}
+
+func doneskipSilentStaleFieldRegistration(stop bool) {
+	var first, second sync.WaitGroup
+	holder := doneHold{wg: &first}
+	holder.wg.Add(1)
+	holder.wg = &second
+	go func(local doneHold) {
+		if stop {
+			return
+		}
+		local.wg.Add(1)
+		local.wg.Done()
+	}(holder)
+	first.Wait()
+}
+
+func doneskipReportedSkippedReceiverReplacement(skip, stop bool) {
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func(local *sync.WaitGroup) {
+		if skip {
+			goto release
+		}
+		{
+			local = new(sync.WaitGroup)
+		}
+	release:
+		if stop {
+			return // want "skips local.Done"
+		}
+		local.Done()
+	}(&wg)
+	wg.Wait()
+}

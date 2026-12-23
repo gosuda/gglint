@@ -197,3 +197,21 @@ func chainedAliasComparedWithRootSelfWait() error {
 	})
 	return g.Wait()
 }
+
+func skippedBlockBeforeLaunch(useA bool) error {
+	var a, b errgroup.Group
+	p := &a
+	if useA {
+		goto launch
+	}
+	{
+		p = &b
+		return nil
+	}
+launch:
+	p.Go(func() error {
+		p = &b
+		return p.Wait()
+	})
+	return a.Wait()
+}

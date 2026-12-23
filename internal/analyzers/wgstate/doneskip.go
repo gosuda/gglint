@@ -5,6 +5,7 @@ import (
 	"go/constant"
 	"go/token"
 	"go/types"
+	"slices"
 	"strings"
 
 	"golang.org/x/tools/go/analysis"
@@ -47,9 +48,11 @@ func checkDoneskip(pass *analysis.Pass, fn, site ast.Node, lit *ast.FuncLit) {
 		return
 	}
 	g := flow.NewGraph(pass, lit)
+	reported := make(reportedReleases)
 	for _, d := range dones {
-		setup := doneSetup(pass, fn, site, lit, d)
-		checkRelease(pass, fn, lit, g, d, setup)
+		setup := doneSetup(pass, fn, site, lit, g, d)
+		release := releaseContext{pass: pass, info: pass.TypesInfo, graph: g, fn: fn, lit: lit, done: d, setup: setup, reported: reported}
+		checkRelease(release)
 	}
 }
 
@@ -59,10 +62,10 @@ type setupEvidence struct {
 	parameterPossible bool
 }
 
-func doneSetup(pass *analysis.Pass, fn, site ast.Node, lit *ast.FuncLit, d doneCall) setupEvidence {
+func doneSetup(pass *analysis.Pass, fn, site ast.Node, lit *ast.FuncLit, graph *flow.Graph, d doneCall) setupEvidence {
 	setupKey := d.key
 	if callbackParameter(pass.TypesInfo, lit, d.key.Root) {
-		if callbackReplacesKey(pass.TypesInfo, lit, d.key) {
+		if callbackReplacesKey(pass.TypesInfo, lit, graph, d) {
 			return setupEvidence{}
 		}
 		actual, ok := spawnedArgumentKey(pass.TypesInfo, site, lit, d.key)
@@ -99,27 +102,29 @@ func spawnedArgumentKey(info *types.Info, site ast.Node, lit *ast.FuncLit, key f
 }
 
 func copiedReceiverReference(parameterType types.Type, path string) bool {
-	target, ok := receiverPathType(parameterType, path)
-	if !ok {
+	current := types.Unalias(parameterType)
+	if isPointerType(current) {
+		return true
+	}
+	if path == "" {
 		return false
 	}
-	_, pointer := target.Underlying().(*types.Pointer)
-	return pointer
-}
-
-func receiverPathType(parameterType types.Type, path string) (types.Type, bool) {
-	if path == "" {
-		return parameterType, true
-	}
-	current := parameterType
 	for name := range strings.SplitSeq(strings.TrimPrefix(path, "."), ".") {
 		var ok bool
 		current, ok = receiverFieldType(current, name)
 		if !ok {
-			return nil, false
+			return false
+		}
+		if isPointerType(current) {
+			return true
 		}
 	}
-	return current, true
+	return false
+}
+
+func isPointerType(typ types.Type) bool {
+	_, pointer := types.Unalias(typ).Underlying().(*types.Pointer)
+	return pointer
 }
 
 func receiverFieldType(current types.Type, name string) (types.Type, bool) {
@@ -143,7 +148,7 @@ func receiverFieldType(current types.Type, name string) (types.Type, bool) {
 	return nil, false
 }
 
-func callbackReplacesKey(info *types.Info, lit *ast.FuncLit, key flow.Key) bool {
+func callbackReplacesKey(info *types.Info, lit *ast.FuncLit, graph *flow.Graph, done doneCall) bool {
 	replaced := false
 	ast.Inspect(lit.Body, func(n ast.Node) bool {
 		if replaced {
@@ -158,7 +163,7 @@ func callbackReplacesKey(info *types.Info, lit *ast.FuncLit, key flow.Key) bool 
 		}
 		for _, lhs := range assign.Lhs {
 			written, ok := flow.KeyOf(info, lhs)
-			if ok && overlappingKey(written, key) {
+			if ok && overlappingKey(written, done.key) && graph.Dominates(assign, done.node) {
 				replaced = true
 				return false
 			}
@@ -256,7 +261,42 @@ func spawnSetupReaches(pass *analysis.Pass, fn, site ast.Node, key flow.Key) ([]
 	}
 	search := setupSearch{info: pass.TypesInfo, graph: graph, site: site, key: key, root: fn}
 	ast.Inspect(fn, search.visit)
-	return search.calls, len(search.calls) != 0
+	calls := slices.DeleteFunc(slices.Clone(search.calls), func(add *ast.CallExpr) bool {
+		return receiverReplacedBeforeSpawn(pass.TypesInfo, graph, fn, site, key, add)
+	})
+	return calls, len(calls) != 0
+}
+
+func receiverReplacedBeforeSpawn(info *types.Info, graph *flow.Graph, fn, site ast.Node, key flow.Key, add *ast.CallExpr) bool {
+	replaced := false
+	ast.Inspect(fn, func(n ast.Node) bool {
+		if replaced {
+			return false
+		}
+		if lit, nested := n.(*ast.FuncLit); nested && lit != fn {
+			return false
+		}
+		assign, ok := n.(*ast.AssignStmt)
+		if ok && assignmentReplacesBeforeSpawn(info, graph, site, key, add, assign) {
+			replaced = true
+			return false
+		}
+		return true
+	})
+	return replaced
+}
+
+func assignmentReplacesBeforeSpawn(info *types.Info, graph *flow.Graph, site ast.Node, key flow.Key, add *ast.CallExpr, assign *ast.AssignStmt) bool {
+	if !graph.Reaches(add, assign, nil) || !graph.Dominates(assign, site) {
+		return false
+	}
+	for _, lhs := range assign.Lhs {
+		written, ok := flow.KeyOf(info, lhs)
+		if ok && overlappingKey(written, key) {
+			return true
+		}
+	}
+	return false
 }
 
 type setupSearch struct {
@@ -314,9 +354,7 @@ func addDelta(info *types.Info, call *ast.CallExpr) (ast.Expr, bool) {
 	return call.Args[0], true
 }
 
-// Keep the last possible release for each key, in first-seen order.
 func collectDones(info *types.Info, lit *ast.FuncLit) []doneCall {
-	indices := map[flow.Key]int{}
 	var dones []doneCall
 	ast.Inspect(lit.Body, func(n ast.Node) bool {
 		if _, ok := n.(*ast.FuncLit); ok {
@@ -327,13 +365,7 @@ func collectDones(info *types.Info, lit *ast.FuncLit) []doneCall {
 			return true
 		}
 		if k, text, ok := wgKey(info, call, "Done"); ok {
-			if i, seen := indices[k]; seen {
-				dones[i].pos = n.Pos()
-				dones[i].node = n
-			} else {
-				indices[k] = len(dones)
-				dones = append(dones, doneCall{key: k, text: text, pos: n.Pos(), node: n})
-			}
+			dones = append(dones, doneCall{key: k, text: text, pos: n.Pos(), node: n})
 		}
 		return true
 	})
@@ -352,14 +384,15 @@ func releaseCall(n ast.Node) *ast.CallExpr {
 	return nil
 }
 
-func checkRelease(pass *analysis.Pass, fn ast.Node, lit *ast.FuncLit, g *flow.Graph, d doneCall, setup setupEvidence) {
-	info := pass.TypesInfo
-	release := releaseContext{info: info, graph: g, fn: fn, lit: lit, done: d, setup: setup}
+func checkRelease(release releaseContext) {
+	info := release.info
+	d := release.done
+	lit := release.lit
 	transfer := func(n ast.Node, covered bool) bool {
 		return covered || coversReturn(info, n, d.key)
 	}
 	// A release or registered defer must cover every incoming path.
-	flow.Forward(g, false, transfer, func(a, b bool) bool { return a && b }, func(n ast.Node, covered bool) {
+	flow.Forward(release.graph, false, transfer, func(a, b bool) bool { return a && b }, func(n ast.Node, covered bool) {
 		ret, ok := n.(*ast.ReturnStmt)
 		if !ok || !release.reportable(ret, covered) {
 			return
@@ -367,17 +400,36 @@ func checkRelease(pass *analysis.Pass, fn ast.Node, lit *ast.FuncLit, g *flow.Gr
 		if loop := enclosingLoop(lit, ret); loop != nil && loopHasContinuingDone(info, loop, d.key) {
 			return
 		}
-		pass.Reportf(ret.Pos(), "this return skips %s.Done(), so any Wait on it blocks forever: defer the Done call", d.text)
+		if release.reported.mark(ret.Pos(), d.key) {
+			release.pass.Reportf(ret.Pos(), "this return skips %s.Done(), so any Wait on it blocks forever: defer the Done call", d.text)
+		}
 	})
 }
 
+type reportedReleases map[token.Pos]map[flow.Key]bool
+
+func (r reportedReleases) mark(pos token.Pos, key flow.Key) bool {
+	keys := r[pos]
+	if keys == nil {
+		keys = make(map[flow.Key]bool)
+		r[pos] = keys
+	}
+	if keys[key] {
+		return false
+	}
+	keys[key] = true
+	return true
+}
+
 type releaseContext struct {
-	info  *types.Info
-	graph *flow.Graph
-	fn    ast.Node
-	lit   *ast.FuncLit
-	done  doneCall
-	setup setupEvidence
+	pass     *analysis.Pass
+	info     *types.Info
+	graph    *flow.Graph
+	fn       ast.Node
+	lit      *ast.FuncLit
+	done     doneCall
+	setup    setupEvidence
+	reported reportedReleases
 }
 
 func (r releaseContext) reportable(ret *ast.ReturnStmt, covered bool) bool {

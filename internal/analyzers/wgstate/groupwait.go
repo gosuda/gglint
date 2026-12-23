@@ -38,18 +38,18 @@ func checkGroupwait(pass *analysis.Pass, fn ast.Node) {
 			return false
 		}
 		if call, ok := n.(*ast.CallExpr); ok {
-			checkGroupCall(pass, call)
+			checkGroupCall(pass, fn, call)
 		}
 		return true
 	})
 }
 
-func checkGroupCall(pass *analysis.Pass, call *ast.CallExpr) {
+func checkGroupCall(pass *analysis.Pass, fn ast.Node, call *ast.CallExpr) {
 	sp, ok := flow.GroupSpawn(pass.TypesInfo, call)
 	if !ok || sp.Group.Root == nil || sp.Body == nil || sp.Body.Body == nil {
 		return
 	}
-	original := originalGroupKey(pass.TypesInfo, pass.Files, sp.Group, sp.Site)
+	original := originalGroupKey(pass, fn, sp.Group, sp.Site)
 	waits, writes := groupWaitSites(pass.TypesInfo, pass.Files, sp.Body, sp.Group, original)
 	if len(waits) == 0 {
 		return
@@ -116,19 +116,19 @@ func groupWaitSites(info *types.Info, files []*ast.File, lit *ast.FuncLit, k, or
 	return waits, writes
 }
 
-func originalGroupKey(info *types.Info, files []*ast.File, key flow.Key, site ast.Node) flow.Key {
+func originalGroupKey(pass *analysis.Pass, fn ast.Node, key flow.Key, site ast.Node) flow.Key {
 	if key.Path != "" {
 		return key
 	}
-	rhs, uncertain := reachingBinding(info, files, key.Root, site)
+	rhs, uncertain := reachingBinding(pass, fn, key.Root, site)
 	if uncertain {
 		return key
 	}
 	if rhs == nil {
-		rhs = definingValue(info, files, key.Root)
+		rhs = definingValue(pass.TypesInfo, pass.Files, key.Root)
 	}
 	if rhs != nil {
-		if pointee, ok := boundObject(info, files, rhs); ok {
+		if pointee, ok := boundObject(pass.TypesInfo, pass.Files, rhs); ok {
 			return pointee
 		}
 	}
@@ -141,18 +141,19 @@ type bindingValue struct {
 	pos  token.Pos
 }
 
-// reachingBinding finds the latest binding that structurally dominates the
+// reachingBinding finds the latest binding whose execution dominates the
 // launch. A write that can intervene without dominating the launch makes the
 // receiver unknown rather than letting an old initializer stand in for it.
-func reachingBinding(info *types.Info, files []*ast.File, root types.Object, site ast.Node) (ast.Expr, bool) {
-	file := fileAt(files, site.Pos())
+func reachingBinding(pass *analysis.Pass, fn ast.Node, root types.Object, site ast.Node) (ast.Expr, bool) {
+	file := fileAt(pass.Files, site.Pos())
 	if file == nil {
 		return nil, true
 	}
 	search := bindingSearch{
-		info:    info,
+		info:    pass.TypesInfo,
 		root:    root,
 		parents: parentMap(file),
+		graph:   flow.NewGraph(pass, fn),
 		site:    site,
 	}
 	ast.Inspect(file, search.visit)
@@ -163,6 +164,7 @@ type bindingSearch struct {
 	info         *types.Info
 	root         types.Object
 	parents      map[ast.Node]ast.Node
+	graph        *flow.Graph
 	site         ast.Node
 	best         *bindingValue
 	uncertain    bool
@@ -200,7 +202,7 @@ func (s *bindingSearch) collect(stmt ast.Stmt, lhs, rhs []ast.Expr) {
 		return
 	}
 	b := bindingValue{stmt: stmt, rhs: value, pos: stmt.Pos()}
-	if statementDominates(s.parents, stmt, s.site) {
+	if s.dominatesLaunch(stmt) {
 		s.recordDominating(b)
 		return
 	}
@@ -210,6 +212,13 @@ func (s *bindingSearch) collect(stmt ast.Stmt, lhs, rhs []ast.Expr) {
 			s.uncertainPos = b.pos
 		}
 	}
+}
+
+func (s *bindingSearch) dominatesLaunch(stmt ast.Stmt) bool {
+	if s.graph != nil {
+		return s.graph.Dominates(stmt, s.site)
+	}
+	return statementDominates(s.parents, stmt, s.site)
 }
 
 func (s *bindingSearch) recordDominating(b bindingValue) {

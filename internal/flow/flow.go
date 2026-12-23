@@ -609,3 +609,44 @@ func applyBlock[S comparable](b *cfg.Block, s S, transfer func(ast.Node, S) S) S
 	}
 	return s
 }
+
+// Dominates reports whether every control-flow path from the function entry
+// to target passes through node. It is deliberately conservative when either
+// node has no control-flow representation.
+func (g *Graph) Dominates(node, target ast.Node) bool {
+	if g == nil || len(g.blocks) == 0 {
+		return false
+	}
+	n := g.locate(node)
+	t := g.locate(target)
+	if n == nil || t == nil {
+		return false
+	}
+	entry := g.entryNode()
+	if entry == nil {
+		return false
+	}
+	if n == entry || n == t {
+		return true
+	}
+	return !g.reachWithStart(entry, t, func(candidate ast.Node) bool { return candidate == n })
+}
+
+func (g *Graph) entryNode() ast.Node {
+	for _, block := range g.blocks {
+		if len(block.Nodes) != 0 {
+			return block.Nodes[0]
+		}
+	}
+	return nil
+}
+
+func (g *Graph) reachWithStart(from, to ast.Node, avoid func(ast.Node) bool) bool {
+	if avoid != nil && avoid(from) {
+		return false
+	}
+	if from == to {
+		return true
+	}
+	return g.reach(from, to, avoid)
+}
