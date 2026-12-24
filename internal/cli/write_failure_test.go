@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/gosuda/gglint/internal/cli"
+	"github.com/gosuda/gglint/internal/config"
 )
 
 const exitInternal = 3
@@ -80,7 +81,7 @@ func TestRunFindingsOnFullStdoutExitsInternalWithOneLine(t *testing.T) {
 			t.Error(closeErr)
 		}
 	})
-	dir := workspace(t, "")
+	dir := workspace(t, onlyRulesConfig(t, config.Standard, "printf"))
 	cmd := exec.CommandContext(t.Context(), binary, "run", "./a")
 	cmd.Dir = dir
 	cmd.Env = childEnv(t, dir)

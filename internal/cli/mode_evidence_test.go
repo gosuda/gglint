@@ -5,11 +5,13 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/gosuda/gglint/internal/config"
 )
 
 func TestBasicCheckimportsReportsDeniedImport(t *testing.T) {
 	t.Parallel()
-	toml := "mode = \"basic\"\n\n[rules.checkimports]\ndeny = [{ path = \"strings\" }]\n"
+	toml := onlyRulesConfig(t, config.Basic, "checkimports") + "\n[rules.checkimports]\ndeny = [{ path = \"strings\" }]\n"
 	dir := workspace(t, toml)
 
 	pkg := filepath.Join(dir, "im")

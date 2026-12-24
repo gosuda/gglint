@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"runtime"
 	"testing"
+
+	"github.com/gosuda/gglint/internal/config"
 )
 
 func TestFixRejectsStagedSiblingOnJSONAnalyzerError(t *testing.T) {
@@ -13,7 +15,8 @@ func TestFixRejectsStagedSiblingOnJSONAnalyzerError(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("the controlled Go wrapper requires a POSIX shell")
 	}
-	dir := workspace(t, "")
+	toml := onlyRulesConfig(t, config.Standard, "gofumpt")
+	dir := workspace(t, toml)
 	path := filepath.Join(dir, "i", "i.go")
 	before := readFile(t, path)
 	realGo, err := exec.LookPath("go")
@@ -42,7 +45,7 @@ exec "$GGLINT_TEST_GO" "$@"
 		"GGLINT_TEST_GO="+realGo,
 	)
 	got := gglintEnv(t, dir, env, "run", "-fix", "./i", "./b")
-	assertResult(t, got, result{code: 3, stderr: "gglint: internal: m/z: nilness: boom\n"})
+	assertResult(t, got, result{code: 3, stderr: configLine(toml) + "gglint: internal: m/z: nilness: boom\n"})
 	if after := readFile(t, path); after != before {
 		t.Fatalf("staged sibling changed to %q, want %q", after, before)
 	}

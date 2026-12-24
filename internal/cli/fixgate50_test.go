@@ -4,6 +4,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/gosuda/gglint/internal/config"
 )
 
 const (
@@ -28,7 +30,7 @@ func writeNestedFixable(t *testing.T, dir string) (nested, deep string) {
 
 func TestFixWithRelativeTmpdirReachesNestedPackages(t *testing.T) {
 	t.Parallel()
-	dir := workspace(t, "")
+	dir := workspace(t, onlyRulesConfig(t, config.Standard, "gofumpt"))
 	nested, _ := writeNestedFixable(t, dir)
 	if err := os.Mkdir(filepath.Join(dir, "reltmp"), 0o750); err != nil {
 		t.Fatal(err)
@@ -45,7 +47,7 @@ func TestFixWithRelativeTmpdirReachesNestedPackages(t *testing.T) {
 
 func TestFixWithRelativeTmpdirFromNestedDirectory(t *testing.T) {
 	t.Parallel()
-	dir := workspace(t, "")
+	dir := workspace(t, onlyRulesConfig(t, config.Standard, "gofumpt"))
 	nested, deep := writeNestedFixable(t, dir)
 	if err := os.Mkdir(filepath.Join(dir, "reltmp"), 0o750); err != nil {
 		t.Fatal(err)
