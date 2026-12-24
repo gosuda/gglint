@@ -379,6 +379,14 @@ func nodeSpan(n ast.Node) token.Pos {
 	return n.End() - n.Pos()
 }
 
+// Root returns the function declaration or literal backing the graph.
+func (g *Graph) Root() ast.Node {
+	if g == nil {
+		return nil
+	}
+	return g.fn
+}
+
 // Reaches reports whether one or more edges lead from the node of from
 // to the node of to through no node that avoid accepts. The first node
 // is not tested.
@@ -395,6 +403,63 @@ func (g *Graph) Reaches(from, to ast.Node, avoid func(ast.Node) bool) bool {
 		return g.reachSet(f)[t]
 	}
 	return g.reach(f, t, avoid)
+}
+
+// CanExitAvoiding reports whether control can reach a return from the
+// function entry without passing through a node that avoid accepts.
+func (g *Graph) CanExitAvoiding(avoid func(ast.Node) bool) bool {
+	return len(g.ReturnsAvoiding(avoid)) != 0
+}
+
+// ReturnsAvoiding returns the return nodes reachable from the function entry
+// without passing through a node that avoid accepts.
+func (g *Graph) ReturnsAvoiding(avoid func(ast.Node) bool) []ast.Node {
+	if g == nil {
+		return nil
+	}
+	var returns []ast.Node
+	for _, entry := range g.entryNodes() {
+		returns = appendReturns(returns, g.reachableReturns(entry, avoid))
+	}
+	return returns
+}
+
+func appendReturns(out, more []ast.Node) []ast.Node {
+	for _, n := range more {
+		if !slices.Contains(out, n) {
+			out = append(out, n)
+		}
+	}
+	return out
+}
+
+func (g *Graph) reachableReturns(entry ast.Node, avoid func(ast.Node) bool) []ast.Node {
+	if avoid != nil && avoid(entry) {
+		return nil
+	}
+	var returns []ast.Node
+	if _, ok := entry.(*ast.ReturnStmt); ok {
+		return []ast.Node{entry}
+	}
+	visited := map[ast.Node]bool{}
+	stack := slices.Clone(g.next(entry))
+	for len(stack) > 0 {
+		n := stack[len(stack)-1]
+		stack = stack[:len(stack)-1]
+		if visited[n] {
+			continue
+		}
+		visited[n] = true
+		if avoid != nil && avoid(n) {
+			continue
+		}
+		if _, ok := n.(*ast.ReturnStmt); ok {
+			returns = append(returns, n)
+			continue
+		}
+		stack = append(stack, g.next(n)...)
+	}
+	return returns
 }
 
 // SameNode reports whether a and b lie in one node of g. A body lies in
@@ -442,6 +507,80 @@ func (g *Graph) flood(start ast.Node, avoid func(ast.Node) bool) map[ast.Node]bo
 		stack = append(stack, g.next(n)...)
 	}
 	return m
+}
+
+// ReachesConstrained is Reaches with an additional edge filter. For a
+// conditional node, edge index zero is the true successor and index one the
+// false successor, matching cfg.Block.Succs.
+func (g *Graph) ReachesConstrained(from, to ast.Node, allowEdge func(ast.Node, int) bool, avoid func(ast.Node) bool) bool {
+	if g == nil {
+		return false
+	}
+	f := g.locate(from)
+	t := g.locate(to)
+	if f == nil || t == nil {
+		return false
+	}
+	search := constrainedSearch{graph: g, target: t, allowEdge: allowEdge, avoid: avoid, visited: map[ast.Node]bool{}}
+	search.push(f)
+	for len(search.stack) > 0 {
+		if search.step() {
+			return true
+		}
+	}
+	return false
+}
+
+type constrainedSearch struct {
+	graph     *Graph
+	target    ast.Node
+	allowEdge func(ast.Node, int) bool
+	avoid     func(ast.Node) bool
+	visited   map[ast.Node]bool
+	stack     []ast.Node
+}
+
+func (s *constrainedSearch) push(node ast.Node) {
+	s.stack = append(s.stack, s.graph.constrainedNext(node, s.allowEdge)...)
+}
+
+func (g *Graph) constrainedNext(node ast.Node, allowEdge func(ast.Node, int) bool) []ast.Node {
+	b := g.index[node]
+	if b == nil {
+		return nil
+	}
+	index, ok := g.pos[node]
+	if !ok {
+		return nil
+	}
+	if index+1 < len(b.Nodes) {
+		return []ast.Node{b.Nodes[index+1]}
+	}
+	var out []ast.Node
+	for edge, succ := range b.Succs {
+		if allowEdge != nil && !allowEdge(node, edge) {
+			continue
+		}
+		seen := map[*cfg.Block]bool{}
+		g.entries(succ, seen, &out)
+	}
+	return out
+}
+
+func (s *constrainedSearch) step() bool {
+	n := s.stack[len(s.stack)-1]
+	s.stack = s.stack[:len(s.stack)-1]
+	if n == s.target {
+		return true
+	}
+	if s.visited[n] {
+		return false
+	}
+	s.visited[n] = true
+	if s.avoid == nil || !s.avoid(n) {
+		s.push(n)
+	}
+	return false
 }
 
 func (g *Graph) reach(from, to ast.Node, avoid func(ast.Node) bool) bool {
@@ -608,4 +747,55 @@ func applyBlock[S comparable](b *cfg.Block, s S, transfer func(ast.Node, S) S) S
 		s = transfer(n, s)
 	}
 	return s
+}
+
+// Dominates reports whether every control-flow path from the function entry
+// to target passes through node. It is deliberately conservative when either
+// node has no control-flow representation.
+func (g *Graph) Dominates(node, target ast.Node) bool {
+	if g == nil || len(g.blocks) == 0 {
+		return false
+	}
+	n := g.locate(node)
+	t := g.locate(target)
+	if n == nil || t == nil {
+		return false
+	}
+	entries := g.entryNodes()
+	if len(entries) == 0 || !g.reachesFromEntries(entries, t, nil) {
+		return false
+	}
+	if n == t {
+		return true
+	}
+	avoid := func(candidate ast.Node) bool { return candidate == n }
+	return !g.reachesFromEntries(entries, t, avoid)
+}
+
+func (g *Graph) reachesFromEntries(entries []ast.Node, target ast.Node, avoid func(ast.Node) bool) bool {
+	for _, entry := range entries {
+		if g.reachWithStart(entry, target, avoid) {
+			return true
+		}
+	}
+	return false
+}
+
+func (g *Graph) entryNodes() []ast.Node {
+	if len(g.blocks) == 0 {
+		return nil
+	}
+	var out []ast.Node
+	g.entries(g.blocks[0], map[*cfg.Block]bool{}, &out)
+	return out
+}
+
+func (g *Graph) reachWithStart(from, to ast.Node, avoid func(ast.Node) bool) bool {
+	if avoid != nil && avoid(from) {
+		return false
+	}
+	if from == to {
+		return true
+	}
+	return g.reach(from, to, avoid)
 }

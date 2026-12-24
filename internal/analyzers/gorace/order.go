@@ -11,7 +11,7 @@ import (
 	"github.com/gosuda/gglint/internal/flow"
 )
 
-func fanoutOrdered(pass *analysis.Pass, s flow.Spawn, accessPos token.Pos, buffered map[flow.Key]bool) bool {
+func fanoutOrdered(pass *analysis.Pass, s flow.Spawn, accessPos token.Pos, buffered map[flow.Key]bool, body *ast.BlockStmt) bool {
 	if s.Body == nil {
 		return false
 	}
@@ -19,6 +19,10 @@ func fanoutOrdered(pass *analysis.Pass, s flow.Spawn, accessPos token.Pos, buffe
 	if o.loadBefore && o.storeAfter {
 		return true
 	}
+	private := func(k flow.Key) bool { return privateGuard(pass.TypesInfo, body, k) }
+	o.sendBeforeKeys = slices.DeleteFunc(o.sendBeforeKeys, private)
+	o.recvBeforeKeys = slices.DeleteFunc(o.recvBeforeKeys, private)
+	o.sendAfterKeys = slices.DeleteFunc(o.sendAfterKeys, private)
 	if recvBeforeUnbuffered(o, buffered) && sendAfterUnbuffered(o, buffered) {
 		return true
 	}

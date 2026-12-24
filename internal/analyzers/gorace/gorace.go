@@ -207,35 +207,16 @@ func rootedKeys(keys []flow.Key, lit *ast.FuncLit) []flow.Key {
 	return out
 }
 
-type loopNest struct {
-	node ast.Node
-	body *ast.BlockStmt
-}
-
-func collectLoops(fn ast.Node) []loopNest {
-	var out []loopNest
-	ast.Inspect(fn, func(n ast.Node) bool {
-		if _, ok := n.(*ast.FuncLit); ok && n != fn {
-			return false
-		}
-		if body := loopBodyOf(n); body != nil {
-			out = append(out, loopNest{node: n, body: body})
-		}
-		return true
-	})
-	return out
-}
-
-func innermostNest(loops []loopNest, pos token.Pos) (ast.Node, *ast.BlockStmt) {
+func innermostNest(loops []flow.Loop, pos token.Pos) (ast.Node, *ast.BlockStmt) {
 	var bestLoop ast.Node
 	var bestBody *ast.BlockStmt
 	for _, l := range loops {
-		if !bodyContains(l.body, pos) {
+		if !bodyContains(l.Body, pos) {
 			continue
 		}
-		if bestBody == nil || l.body.End()-l.body.Pos() < bestBody.End()-bestBody.Pos() {
-			bestLoop = l.node
-			bestBody = l.body
+		if bestBody == nil || l.Body.End()-l.Body.Pos() < bestBody.End()-bestBody.Pos() {
+			bestLoop = l.Stmt
+			bestBody = l.Body
 		}
 	}
 	return bestLoop, bestBody
@@ -246,11 +227,11 @@ type guardScope struct {
 	fn       ast.Node
 	parents  *holder
 	litLocks map[*ast.FuncLit]*holder
-	loops    []loopNest
+	loops    []flow.Loop
 }
 
 func newGuardScope(pass *analysis.Pass, fn ast.Node) *guardScope {
-	return &guardScope{pass: pass, fn: fn, litLocks: map[*ast.FuncLit]*holder{}, loops: collectLoops(fn)}
+	return &guardScope{pass: pass, fn: fn, litLocks: map[*ast.FuncLit]*holder{}, loops: flow.Loops(fn)}
 }
 
 func (g *guardScope) parentHeld(stmt ast.Node) []flow.Key {
@@ -333,7 +314,7 @@ func hasFanoutSpawn(spawns []flow.Spawn) bool {
 	return false
 }
 
-func declaredOutsideLoop(info *types.Info, loops []loopNest, v types.Object, site ast.Node) bool {
+func declaredOutsideLoop(info *types.Info, loops []flow.Loop, v types.Object, site ast.Node) bool {
 	loop, body := innermostNest(loops, site.Pos())
 	if body == nil || loop == nil {
 		return true
@@ -344,7 +325,7 @@ func declaredOutsideLoop(info *types.Info, loops []loopNest, v types.Object, sit
 	return !headerDefines(info, loop, body, v)
 }
 
-func declAvoid(info *types.Info, loops []loopNest, v types.Object, site ast.Node) func(ast.Node) bool {
+func declAvoid(info *types.Info, loops []flow.Loop, v types.Object, site ast.Node) func(ast.Node) bool {
 	_, body := innermostNest(loops, site.Pos())
 	if body == nil {
 		return nil

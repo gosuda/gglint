@@ -856,3 +856,31 @@ func TestSpawnedUnlockDoesNotRelease(t *testing.T) {
 		t.Fatalf("spawn unlock released: %v", got)
 	}
 }
+
+func TestDominatesStartsAtCfgEntryBeforeConditionalLoop(t *testing.T) {
+	t.Parallel()
+	pkg := loadPackage(t, "package p\nfunc f(skip bool, p *int, spare int) {\nfor skip {\np = &spare\nreturn\n}\nprintln(1)\n}")
+	pass := ctrlPass(t, pkg)
+	fd := testFuncDeclAt(t, pkg.Syntax[0].Decls, 0)
+	loop, ok := fd.Body.List[0].(*ast.ForStmt)
+	if !ok {
+		t.Fatalf("first stmt not for: %T", fd.Body.List[0])
+	}
+	assign, ok := loop.Body.List[0].(*ast.AssignStmt)
+	if !ok {
+		t.Fatalf("loop body first stmt not assign: %T", loop.Body.List[0])
+	}
+	if NewGraph(pass, fd).Dominates(assign, fd.Body.List[1]) {
+		t.Fatalf("assignment inside a skipped conditional loop dominates the post-loop statement")
+	}
+}
+
+func TestDominatesRejectsUnreachableTarget(t *testing.T) {
+	t.Parallel()
+	pkg := loadPackage(t, "package p\nfunc f() {\nprintln(0)\nreturn\nprintln(1)\n}")
+	pass := ctrlPass(t, pkg)
+	fd := testFuncDeclAt(t, pkg.Syntax[0].Decls, 0)
+	if NewGraph(pass, fd).Dominates(fd.Body.List[0], fd.Body.List[2]) {
+		t.Fatalf("unreachable post-return statement is dominated")
+	}
+}
