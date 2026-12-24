@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/gosuda/gglint/internal/cli"
@@ -20,8 +21,9 @@ import (
 )
 
 var (
-	binary  string
-	goCache string
+	binary         string
+	goCache        string
+	sharedModesDir string
 )
 
 func TestMain(m *testing.M) {
@@ -69,7 +71,8 @@ func setup(ctx context.Context, dir string) error {
 		return fmt.Errorf("go env GOCACHE: %w", err)
 	}
 	goCache = strings.TrimSpace(string(out))
-	return nil
+	sharedModesDir = filepath.Join(dir, "modes")
+	return copyModesWorkspace(sharedModesDir)
 }
 
 type result struct {
@@ -124,22 +127,34 @@ func git(t *testing.T, dir string, args ...string) {
 	}
 }
 
+func copyModesWorkspace(dir string) error {
+	if err := os.CopyFS(dir, os.DirFS("testdata/modes")); err != nil {
+		return err
+	}
+	return os.Mkdir(filepath.Join(dir, ".git"), 0o750)
+}
+
 func workspace(t *testing.T, toml string) string {
 	t.Helper()
 	dir, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.CopyFS(dir, os.DirFS("testdata/modes")); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Mkdir(filepath.Join(dir, ".git"), 0o750); err != nil {
+	if err := copyModesWorkspace(dir); err != nil {
 		t.Fatal(err)
 	}
 	if toml != "" {
 		writeFile(t, filepath.Join(dir, config.FileName), toml)
 	}
 	return dir
+}
+
+func sharedWorkspace(t *testing.T) string {
+	t.Helper()
+	if sharedModesDir == "" {
+		t.Fatal("shared modes workspace is not initialized")
+	}
+	return sharedModesDir
 }
 
 func readFile(t *testing.T, path string) string {
@@ -237,7 +252,10 @@ func TestRunReportsExactlyTheFindingsLeftAfterFiltering(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			dir := workspace(t, tc.toml)
+			dir := sharedWorkspace(t)
+			if tc.toml != "" {
+				dir = workspace(t, tc.toml)
+			}
 			var stdout strings.Builder
 			for _, e := range tc.want {
 				stdout.WriteString(e.text(t, dir))
@@ -344,7 +362,7 @@ func decodeObject(t *testing.T, data string) map[string]any {
 
 func TestRunJSONReportsFindingFieldsAndOmitsEmptyConfigAndCheck(t *testing.T) {
 	t.Parallel()
-	dir := workspace(t, "")
+	dir := sharedWorkspace(t)
 	doc, stdout := lintJSON(t, dir, "./a")
 	line, column := position(t, dir, "a/a.go", printfVerb("x"))
 	want := jsonFinding{Rule: "printf", Path: "a/a.go", Line: line, Column: column, Message: printfMessage("a", "x")}
@@ -369,7 +387,7 @@ func TestRunJSONReportsFindingFieldsAndOmitsEmptyConfigAndCheck(t *testing.T) {
 
 func TestRunJSONCleanRunHasOnlyModeAndEmptyFindings(t *testing.T) {
 	t.Parallel()
-	got := gglint(t, workspace(t, ""), "run", "-format", "json", "./b")
+	got := gglint(t, sharedWorkspace(t), "run", "-format", "json", "./b")
 	if got.code != 0 || got.stderr != "" {
 		t.Fatalf("exit %d, stderr %q; want exit 0, empty stderr", got.code, got.stderr)
 	}
@@ -399,16 +417,66 @@ func tokens(doc jsonReport) map[string]bool {
 	return out
 }
 
+type modeScan struct {
+	mode config.Mode
+	doc  jsonReport
+	got  result
+	err  error
+}
+
+func scanMode(ctx context.Context, dir string, env []string, mode config.Mode, out *modeScan) {
+	args := []string{"run", "-format", "json", "-mode", mode.String(), "./..."}
+	cmd := exec.CommandContext(ctx, binary, args...)
+	cmd.Dir = dir
+	cmd.Env = env
+	var stdout, stderr strings.Builder
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	runErr := cmd.Run()
+	scan := modeScan{mode: mode, got: result{stdout: stdout.String(), stderr: stderr.String()}, err: runErr}
+	if exitErr, ok := errors.AsType[*exec.ExitError](runErr); ok {
+		scan.got.code = exitErr.ExitCode()
+		scan.err = nil
+	} else if runErr == nil {
+		scan.got.code = 0
+	}
+	if scan.err == nil {
+		scan.err = json.Unmarshal([]byte(scan.got.stdout), &scan.doc)
+	}
+	*out = scan
+}
+
+func scanModes(t *testing.T, dir string) map[config.Mode]jsonReport {
+	t.Helper()
+	scans := make([]modeScan, len(modes))
+	envs := make([][]string, len(modes))
+	for i := range modes {
+		envs[i] = childEnv(t, dir)
+	}
+	ctx := t.Context()
+	var wg sync.WaitGroup
+	for i, mode := range modes {
+		wg.Go(func() {
+			scanMode(ctx, dir, envs[i], mode, &scans[i])
+		})
+	}
+	wg.Wait()
+	reports := make(map[config.Mode]jsonReport, len(modes))
+	for _, scan := range scans {
+		if scan.err != nil || scan.got.code != 1 || scan.got.stderr != "" {
+			t.Fatalf("mode %s: exit %d, stderr %q, error %v; want exit 1 and empty stderr", scan.mode, scan.got.code, scan.got.stderr, scan.err)
+		}
+		if scan.doc.Mode != scan.mode.String() {
+			t.Errorf("mode %s report names mode %q", scan.mode, scan.doc.Mode)
+		}
+		reports[scan.mode] = scan.doc
+	}
+	return reports
+}
+
 func TestModesNestTokensGateConcernsAndScopeNolintDirectives(t *testing.T) {
 	t.Parallel()
-	dir := workspace(t, "")
-	reports := make(map[config.Mode]jsonReport, len(modes))
-	for _, m := range modes {
-		reports[m], _ = lintJSON(t, dir, "-mode", m.String(), "./...")
-		if reports[m].Mode != m.String() {
-			t.Errorf("mode %s report names mode %q", m, reports[m].Mode)
-		}
-	}
+	dir := sharedWorkspace(t)
+	reports := scanModes(t, dir)
 	for i := 1; i < len(modes); i++ {
 		lower, upper := tokens(reports[modes[i-1]]), tokens(reports[modes[i]])
 		for token := range lower {
@@ -665,7 +733,7 @@ func TestTypecheckFindingIsUnsuppressibleAndExitsOneAlongsideAnalyzerFindings(t 
 
 func TestNonReportExitsLeaveStdoutEmpty(t *testing.T) {
 	t.Parallel()
-	dir := workspace(t, "")
+	dir := sharedWorkspace(t)
 	oneGglintLine := `^gglint: [^\n]+\n$`
 	cases := []struct {
 		name   string
@@ -773,7 +841,7 @@ func TestNewFromRevOptionLikeRevisionExitsThreeWithoutRunningGit(t *testing.T) {
 
 func TestGeneratedFilesDropAnalyzerFindingsButKeepTypecheck(t *testing.T) {
 	t.Parallel()
-	dir := workspace(t, "")
+	dir := sharedWorkspace(t)
 	doc, _ := lintJSON(t, dir, "./gen", "./genbroken")
 	want := []string{at(t, dir, "printf", "gen/plain.go", printfVerb("plain")), at(t, dir, "typecheck", "genbroken/gen.go", "return")}
 	if got := located(doc, func(jsonFinding) bool { return true }); !slices.Equal(got, want) {
@@ -828,7 +896,7 @@ func TestConfigReadFailureExitsThreeAndMissingExplicitConfigExitsTwo(t *testing.
 }
 
 func TestMainWithCanceledContextExitsThreeInterrupted(t *testing.T) {
-	dir := workspace(t, "")
+	dir := sharedWorkspace(t)
 	t.Setenv("XDG_CACHE_HOME", t.TempDir())
 	t.Chdir(dir)
 	ctx, cancel := context.WithCancel(t.Context())
