@@ -625,9 +625,50 @@ func guardedLiteralLaunchUsesReplacement(swap bool) error {
 	return b.Wait()
 }
 
-func firstIterationRebindingBeforeLaterLaunch() error {
+func guardedLiteralCompoundGateUsesReplacement(swap, stop bool) error {
 	var a, b errgroup.Group
 	p := &a
+	if !func() bool {
+		if !swap {
+			return false
+		}
+		p = &b
+		return true
+	}() || stop {
+		return nil
+	}
+	p.Go(func() error {
+		p = &a
+		return p.Wait()
+	})
+	return b.Wait()
+}
+
+func guardedLiteralUnknownReturnKeepsReceiverUnknown(swap bool) error {
+	var a, b errgroup.Group
+	p := &a
+	if !func() bool {
+		if !swap {
+			return swap
+		}
+		p = &b
+		return true
+	}() {
+		return nil
+	}
+	p.Go(func() error {
+		p = &a
+		return p.Wait()
+	})
+	return b.Wait()
+}
+
+func firstIterationRebindingBeforeLaterLaunch() error {
+	var a, b errgroup.Group
+	var counts [1]int
+	p := &a
+	for _, counts[0] = range []int{0} {
+	}
 	for i := 0; i < 2; i++ {
 		if i == 0 {
 			p = &b
@@ -723,6 +764,32 @@ func savedLiteralResultGateUsesReplacement(swap bool) error {
 	}()
 	if !changed {
 		return nil
+	}
+	p.Go(func() error {
+		p = &a
+		return p.Wait()
+	})
+	return b.Wait()
+}
+
+func savedLiteralSplitGatesUseReplacement(swap, mode bool) error {
+	var a, b errgroup.Group
+	p := &a
+	changed := func() bool {
+		if !swap {
+			return false
+		}
+		p = &b
+		return true
+	}()
+	if mode {
+		if !changed {
+			return nil
+		}
+	} else {
+		if !changed {
+			return nil
+		}
 	}
 	p.Go(func() error {
 		p = &a

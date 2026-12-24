@@ -509,6 +509,61 @@ func (g *Graph) flood(start ast.Node, avoid func(ast.Node) bool) map[ast.Node]bo
 	return m
 }
 
+// ReachesConstrained is Reaches with an additional edge filter. For a
+// conditional node, edge index zero is the true successor and index one the
+// false successor, matching cfg.Block.Succs.
+func (g *Graph) ReachesConstrained(from, to ast.Node, allowEdge func(ast.Node, int) bool, avoid func(ast.Node) bool) bool {
+	if g == nil {
+		return false
+	}
+	f := g.locate(from)
+	t := g.locate(to)
+	if f == nil || t == nil {
+		return false
+	}
+	search := constrainedSearch{graph: g, target: t, allowEdge: allowEdge, avoid: avoid, visited: map[ast.Node]bool{}}
+	search.push(f)
+	for len(search.stack) > 0 {
+		if search.step() {
+			return true
+		}
+	}
+	return false
+}
+
+type constrainedSearch struct {
+	graph     *Graph
+	target    ast.Node
+	allowEdge func(ast.Node, int) bool
+	avoid     func(ast.Node) bool
+	visited   map[ast.Node]bool
+	stack     []ast.Node
+}
+
+func (s *constrainedSearch) push(node ast.Node) {
+	for index, next := range s.graph.next(node) {
+		if s.allowEdge == nil || s.allowEdge(node, index) {
+			s.stack = append(s.stack, next)
+		}
+	}
+}
+
+func (s *constrainedSearch) step() bool {
+	n := s.stack[len(s.stack)-1]
+	s.stack = s.stack[:len(s.stack)-1]
+	if n == s.target {
+		return true
+	}
+	if s.visited[n] {
+		return false
+	}
+	s.visited[n] = true
+	if s.avoid == nil || !s.avoid(n) {
+		s.push(n)
+	}
+	return false
+}
+
 func (g *Graph) reach(from, to ast.Node, avoid func(ast.Node) bool) bool {
 	visited := map[ast.Node]bool{}
 	stack := slices.Clone(g.next(from))
