@@ -236,7 +236,17 @@ func (s *bindingSearch) plainPrintRead(use *ast.Ident) bool {
 		return false
 	}
 	call, ok := ast.Unparen(stmt.X).(*ast.CallExpr)
-	if !ok || !nodeContains(call, use) {
+	if !ok {
+		return false
+	}
+	direct := false
+	for _, arg := range call.Args {
+		if ast.Unparen(arg) == ast.Expr(use) {
+			direct = true
+			break
+		}
+	}
+	if !direct {
 		return false
 	}
 	ident, ok := ast.Unparen(call.Fun).(*ast.Ident)

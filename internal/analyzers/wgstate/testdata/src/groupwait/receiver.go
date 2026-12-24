@@ -698,6 +698,31 @@ func printSavedResultStillSelfWaits(swap bool) error {
 	return a.Wait()
 }
 
+func nestedPrintCopiedResultControlsLaunch(swap bool) error {
+	var a, b errgroup.Group
+	p := &a
+	changed := func() bool {
+		if !swap {
+			return false
+		}
+		p = &b
+		return true
+	}()
+	launch := false
+	println(func(v bool) bool {
+		launch = v
+		return v
+	}(changed))
+	if !launch {
+		return nil
+	}
+	p.Go(func() error {
+		p = &a
+		return p.Wait()
+	})
+	return b.Wait()
+}
+
 func loggingBranchUnknownReturnStillSelfWaits(swap bool) error {
 	var a, b errgroup.Group
 	p := &a
