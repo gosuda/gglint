@@ -455,11 +455,9 @@ func scanModes(t *testing.T, dir string) map[config.Mode]jsonReport {
 	ctx := t.Context()
 	var wg sync.WaitGroup
 	for i, mode := range modes {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			scanMode(ctx, dir, envs[i], mode, &scans[i])
-		}()
+		})
 	}
 	wg.Wait()
 	reports := make(map[config.Mode]jsonReport, len(modes))
