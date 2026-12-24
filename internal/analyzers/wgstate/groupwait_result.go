@@ -230,25 +230,66 @@ func addressTakenUse(parents map[ast.Node]ast.Node, use *ast.Ident) bool {
 	return ok && unary.Op == token.AND && ast.Unparen(unary.X) == ast.Expr(use)
 }
 
+var simplePrintBinaryOps = map[token.Token]bool{
+	token.LAND: true,
+	token.LOR:  true,
+	token.EQL:  true,
+	token.NEQ:  true,
+}
+
+func simplePrintRead(expr ast.Expr, use *ast.Ident) (reads, simple bool) {
+	switch expr := ast.Unparen(expr).(type) {
+	case *ast.Ident:
+		return expr == use, true
+	case *ast.BasicLit:
+		return false, true
+	case *ast.UnaryExpr:
+		return simplePrintUnaryRead(expr, use)
+	case *ast.BinaryExpr:
+		return simplePrintBinaryRead(expr, use)
+	}
+	return false, false
+}
+
+func simplePrintUnaryRead(expr *ast.UnaryExpr, use *ast.Ident) (reads, simple bool) {
+	if expr.Op != token.NOT {
+		return false, false
+	}
+	return simplePrintRead(expr.X, use)
+}
+
+func simplePrintBinaryRead(expr *ast.BinaryExpr, use *ast.Ident) (reads, simple bool) {
+	if !simplePrintBinaryOps[expr.Op] {
+		return false, false
+	}
+	leftReads, leftSimple := simplePrintRead(expr.X, use)
+	rightReads, rightSimple := simplePrintRead(expr.Y, use)
+	return leftReads || rightReads, leftSimple && rightSimple
+}
+
 func (s *bindingSearch) plainPrintRead(use *ast.Ident) bool {
 	stmt, ok := surroundingStatement(s.parents, use).(*ast.ExprStmt)
 	if !ok {
 		return false
 	}
 	call, ok := ast.Unparen(stmt.X).(*ast.CallExpr)
-	if !ok {
+	if !ok || !simplePrintCallRead(call, use) {
 		return false
 	}
-	direct := false
+	return s.builtinPrintCall(call)
+}
+
+func simplePrintCallRead(call *ast.CallExpr, use *ast.Ident) bool {
 	for _, arg := range call.Args {
-		if ast.Unparen(arg) == ast.Expr(use) {
-			direct = true
-			break
+		reads, simple := simplePrintRead(arg, use)
+		if reads && simple {
+			return true
 		}
 	}
-	if !direct {
-		return false
-	}
+	return false
+}
+
+func (s *bindingSearch) builtinPrintCall(call *ast.CallExpr) bool {
 	ident, ok := ast.Unparen(call.Fun).(*ast.Ident)
 	if !ok || (ident.Name != "print" && ident.Name != "println") {
 		return false

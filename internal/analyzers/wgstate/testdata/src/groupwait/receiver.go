@@ -698,6 +698,23 @@ func printSavedResultStillSelfWaits(swap bool) error {
 	return a.Wait()
 }
 
+func printNegatedSavedResultStillSelfWaits(swap bool) error {
+	var a, b errgroup.Group
+	p := &a
+	changed := func() bool {
+		if swap {
+			p = &b
+		}
+		return true
+	}()
+	println(!changed)
+	p.Go(func() error {
+		p = &a
+		return p.Wait() // want "so it waits for itself"
+	})
+	return a.Wait()
+}
+
 func nestedPrintCopiedResultControlsLaunch(swap bool) error {
 	var a, b errgroup.Group
 	p := &a
