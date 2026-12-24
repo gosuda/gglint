@@ -18,11 +18,13 @@ import (
 
 	"github.com/gosuda/gglint/internal/cli"
 	"github.com/gosuda/gglint/internal/config"
+	rulecatalog "github.com/gosuda/gglint/internal/rules"
 )
 
 var (
 	binary         string
 	goCache        string
+	xdgCache       string
 	sharedModesDir string
 )
 
@@ -71,6 +73,10 @@ func setup(ctx context.Context, dir string) error {
 		return fmt.Errorf("go env GOCACHE: %w", err)
 	}
 	goCache = strings.TrimSpace(string(out))
+	xdgCache = filepath.Join(dir, "xdg-cache")
+	if err := os.Mkdir(xdgCache, 0o750); err != nil {
+		return err
+	}
 	sharedModesDir = filepath.Join(dir, "modes")
 	return copyModesWorkspace(sharedModesDir)
 }
@@ -86,7 +92,7 @@ func childEnv(t *testing.T, dir string) []string {
 	env := append(os.Environ(), hermeticGo...)
 	return append(env,
 		"PWD="+dir,
-		"XDG_CACHE_HOME="+t.TempDir(),
+		"XDG_CACHE_HOME="+xdgCache,
 		"GOCACHE="+goCache,
 		"GOFLAGS=-mod=mod",
 		"GOWORK=off",
@@ -157,6 +163,38 @@ func sharedWorkspace(t *testing.T) string {
 	return sharedModesDir
 }
 
+// onlyRulesConfig narrows a scan to the rules whose behavior a test owns.
+// Keep every rule whose interaction is under test; narrowing only removes
+// unrelated catalog cost. Typecheck always remains selected because the
+// driver owns it and it cannot be disabled.
+func onlyRulesConfig(t *testing.T, mode config.Mode, keep ...string) string {
+	t.Helper()
+	kept := map[string]bool{}
+	known := map[string]bool{}
+	for _, rule := range rulecatalog.All() {
+		known[rule.Name] = true
+	}
+	for _, name := range keep {
+		if !known[name] {
+			t.Fatalf("unknown rule %q", name)
+		}
+		kept[name] = true
+	}
+	disabled := make([]string, 0, len(known))
+	for _, rule := range rulecatalog.All() {
+		if rule.Name == rulecatalog.TypecheckName || kept[rule.Name] {
+			continue
+		}
+		disabled = append(disabled, strconv.Quote(rule.Name))
+	}
+	return fmt.Sprintf("mode = %q\ndisable = [%s]\n", mode.String(), strings.Join(disabled, ", "))
+}
+
+func revisionRulesConfig(t *testing.T) string {
+	t.Helper()
+	return onlyRulesConfig(t, config.Standard, "printf", "gofumpt", "nolint")
+}
+
 func readFile(t *testing.T, path string) string {
 	t.Helper()
 	data, err := os.ReadFile(path)
@@ -215,11 +253,13 @@ func printfVerb(arg string) string {
 	return `%d\n", "` + arg + `")`
 }
 
+const configFileLine = "gglint: config gglint.toml\n"
+
 func configLine(toml string) string {
 	if toml == "" {
 		return ""
 	}
-	return "gglint: config gglint.toml\n"
+	return configFileLine
 }
 
 func agentSummary(findings, files int, rules string) string {
@@ -228,6 +268,7 @@ func agentSummary(findings, files int, rules string) string {
 
 func TestRunReportsExactlyTheFindingsLeftAfterFiltering(t *testing.T) {
 	t.Parallel()
+	onlyPrintf := onlyRulesConfig(t, config.Standard, "printf")
 	aFinding := expect{file: "a/a.go", needle: printfVerb("x"), message: printfMessage("a", "x"), token: "printf"}
 	cFinding := expect{file: "c/c.go", needle: printfVerb("y"), message: printfMessage("c", "y"), token: "printf"}
 	tFinding := expect{file: "t/t.go", needle: printfVerb("x"), message: printfMessage("t", "x"), token: "printf"}
@@ -252,10 +293,7 @@ func TestRunReportsExactlyTheFindingsLeftAfterFiltering(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			dir := sharedWorkspace(t)
-			if tc.toml != "" {
-				dir = workspace(t, tc.toml)
-			}
+			dir := workspace(t, onlyPrintf+tc.toml)
 			var stdout strings.Builder
 			for _, e := range tc.want {
 				stdout.WriteString(e.text(t, dir))
@@ -265,14 +303,14 @@ func TestRunReportsExactlyTheFindingsLeftAfterFiltering(t *testing.T) {
 				code, rules = 1, fmt.Sprintf(" printf=%d", len(tc.want))
 			}
 			stdout.WriteString(agentSummary(len(tc.want), len(tc.want), rules))
-			assertResult(t, gglint(t, dir, tc.args...), result{code: code, stdout: stdout.String(), stderr: configLine(tc.toml)})
+			assertResult(t, gglint(t, dir, tc.args...), result{code: code, stdout: stdout.String(), stderr: configFileLine})
 		})
 	}
 }
 
 func TestRunFromSubdirectoryPrintsCwdRelativePathsAndExcludesConfigRelative(t *testing.T) {
 	t.Parallel()
-	dir := workspace(t, "[[exclude]]\npaths = [\"^a/\"]\n")
+	dir := workspace(t, onlyRulesConfig(t, config.Standard, "printf")+"[[exclude]]\npaths = [\"^a/\"]\n")
 	sub := filepath.Join(dir, "a")
 	c := expect{file: "../c/c.go", needle: printfVerb("y"), message: printfMessage("c", "y"), token: "printf"}
 	want := result{code: 1, stdout: c.text(t, sub), stderr: "gglint: config ../gglint.toml\ngglint: 1 findings (mode standard)\n"}
@@ -341,9 +379,14 @@ type jsonReport struct {
 
 func lintJSON(t *testing.T, dir string, args ...string) (doc jsonReport, stdout string) {
 	t.Helper()
+	return lintJSONStderr(t, dir, "", args...)
+}
+
+func lintJSONStderr(t *testing.T, dir, wantStderr string, args ...string) (doc jsonReport, stdout string) {
+	t.Helper()
 	got := gglint(t, dir, append([]string{"run", "-format", "json"}, args...)...)
-	if got.code != 1 || got.stderr != "" {
-		t.Fatalf("exit %d, stderr %q; want exit 1, empty stderr", got.code, got.stderr)
+	if got.code != 1 || got.stderr != wantStderr {
+		t.Fatalf("exit %d, stderr %q; want exit 1, stderr %q", got.code, got.stderr, wantStderr)
 	}
 	if err := json.Unmarshal([]byte(got.stdout), &doc); err != nil {
 		t.Fatalf("decode %q: %v", got.stdout, err)
@@ -719,12 +762,13 @@ const brokenSource = "package x\n\nfunc Broken() int {\n\treturn \"s\" //nolint:
 
 func TestTypecheckFindingIsUnsuppressibleAndExitsOneAlongsideAnalyzerFindings(t *testing.T) {
 	t.Parallel()
-	dir := workspace(t, "")
+	toml := onlyRulesConfig(t, config.Standard, "printf", "nolint")
+	dir := workspace(t, toml)
 	if err := os.Mkdir(filepath.Join(dir, "x"), 0o750); err != nil {
 		t.Fatal(err)
 	}
 	writeFile(t, filepath.Join(dir, "x", "x.go"), brokenSource)
-	doc, _ := lintJSON(t, dir, "./a", "./x")
+	doc, _ := lintJSONStderr(t, dir, configLine(toml), "./a", "./x")
 	want := []string{at(t, dir, "printf", "a/a.go", printfVerb("x")), at(t, dir, "typecheck", "x/x.go", "return")}
 	if got := located(doc, func(jsonFinding) bool { return true }); !slices.Equal(got, want) {
 		t.Errorf("findings %v, want %v", got, want)
@@ -774,10 +818,11 @@ func TestVersionPrintsModuleVersionAndBuildGoVersion(t *testing.T) {
 
 func TestFixAppliesSuggestedEditsThenReportsClean(t *testing.T) {
 	t.Parallel()
-	dir := workspace(t, "")
+	toml := onlyRulesConfig(t, config.Standard, "gofumpt")
+	dir := workspace(t, toml)
 	unformatted := "i/i.go:1:1: file is not gofumpt-formatted [gofumpt]\tfix: format with gofumpt\n"
-	clean := result{stdout: agentSummary(0, 0, "")}
-	assertResult(t, gglint(t, dir, "run", "./i"), result{code: 1, stdout: unformatted + agentSummary(1, 1, " gofumpt=1")})
+	clean := result{stdout: agentSummary(0, 0, ""), stderr: configLine(toml)}
+	assertResult(t, gglint(t, dir, "run", "./i"), result{code: 1, stdout: unformatted + agentSummary(1, 1, " gofumpt=1"), stderr: configLine(toml)})
 	assertResult(t, gglint(t, dir, "run", "-fix", "./i"), clean)
 	if got, want := readFile(t, filepath.Join(dir, "i", "i.go")), "package i\n\nfunc One() int {\n\treturn 1\n}\n"; got != want {
 		t.Errorf("fixed i/i.go = %q, want %q", got, want)
@@ -801,6 +846,7 @@ func gitWorkspace(t *testing.T, files map[string]string) string {
 		}
 		writeFile(t, path, content)
 	}
+	writeFile(t, filepath.Join(dir, config.FileName), revisionRulesConfig(t))
 	git(t, dir, "init", "-q")
 	git(t, dir, "add", "-A")
 	git(t, dir, "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "base")
@@ -812,13 +858,13 @@ func TestNewFromRevKeepsChangedLinesAndEveryTypecheckFinding(t *testing.T) {
 	dir := gitWorkspace(t, map[string]string{"x/x.go": brokenSource})
 	path := filepath.Join(dir, "a", "a.go")
 	writeFile(t, path, readFile(t, path)+"\nfunc Worse() {\n\tlogf(\"%d\\n\", \"z\")\n}\n")
-	doc, _ := lintJSON(t, dir, "-new-from-rev", "HEAD", "./a", "./x")
+	doc, _ := lintJSONStderr(t, dir, configFileLine, "-new-from-rev", "HEAD", "./a", "./x")
 	want := []string{at(t, dir, "printf", "a/a.go", printfVerb("z")), at(t, dir, "typecheck", "x/x.go", "return")}
 	if got := located(doc, func(jsonFinding) bool { return true }); !slices.Equal(got, want) {
 		t.Errorf("findings %v, want %v", got, want)
 	}
 	got := gglint(t, dir, "run", "-new-from-rev", "no-such-rev", "./a")
-	if got.code != 3 || got.stdout != "" || !strings.HasPrefix(got.stderr, "gglint: diff: ") {
+	if got.code != 3 || got.stdout != "" || !strings.HasPrefix(got.stderr, configFileLine+"gglint: diff: ") {
 		t.Errorf("exit %d, stdout %q, stderr %q; want exit 3, empty stdout, gglint: diff: error", got.code, got.stdout, got.stderr)
 	}
 }
@@ -832,7 +878,7 @@ func TestNewFromRevOptionLikeRevisionExitsThreeWithoutRunningGit(t *testing.T) {
 	victim := filepath.Join(dir, "victim.txt")
 	for _, rev := range []string{"--output=" + victim, "-p"} {
 		got := gglint(t, dir, "run", "-new-from-rev="+rev, "./a")
-		assertResult(t, got, result{code: 3, stderr: "gglint: diff: revision must not start with '-'\n"})
+		assertResult(t, got, result{code: 3, stderr: configFileLine + "gglint: diff: revision must not start with '-'\n"})
 		if content := readFile(t, victim); content != kept {
 			t.Fatalf("-new-from-rev=%s: victim.txt = %q, want %q", rev, content, kept)
 		}
@@ -841,8 +887,9 @@ func TestNewFromRevOptionLikeRevisionExitsThreeWithoutRunningGit(t *testing.T) {
 
 func TestGeneratedFilesDropAnalyzerFindingsButKeepTypecheck(t *testing.T) {
 	t.Parallel()
-	dir := sharedWorkspace(t)
-	doc, _ := lintJSON(t, dir, "./gen", "./genbroken")
+	toml := onlyRulesConfig(t, config.Standard, "printf")
+	dir := workspace(t, toml)
+	doc, _ := lintJSONStderr(t, dir, configLine(toml), "./gen", "./genbroken")
 	want := []string{at(t, dir, "printf", "gen/plain.go", printfVerb("plain")), at(t, dir, "typecheck", "genbroken/gen.go", "return")}
 	if got := located(doc, func(jsonFinding) bool { return true }); !slices.Equal(got, want) {
 		t.Errorf("findings %v, want %v", got, want)
@@ -852,15 +899,16 @@ func TestGeneratedFilesDropAnalyzerFindingsButKeepTypecheck(t *testing.T) {
 func TestFixWithTestsOffLeavesTestFilesByteIdentical(t *testing.T) {
 	t.Parallel()
 	const testsOff = "[run]\ntests = false\n"
-	dir := workspace(t, "")
+	toml := onlyRulesConfig(t, config.Standard, "gofumpt")
+	dir := workspace(t, toml)
 	unformatted := func(file string) string {
 		return file + ":1:1: file is not gofumpt-formatted [gofumpt]\n\tfix: format with gofumpt\n"
 	}
 	both := unformatted("fixtests/f.go") + unformatted("fixtests/f_test.go")
-	assertResult(t, gglint(t, dir, "run", "-format", "text", "./fixtests"), result{code: 1, stdout: both, stderr: "gglint: 2 findings (mode standard)\n"})
+	assertResult(t, gglint(t, dir, "run", "-format", "text", "./fixtests"), result{code: 1, stdout: both, stderr: configLine(toml) + "gglint: 2 findings (mode standard)\n"})
 	testFile := filepath.Join(dir, "fixtests", "f_test.go")
 	before := readFile(t, testFile)
-	writeFile(t, filepath.Join(dir, config.FileName), testsOff)
+	writeFile(t, filepath.Join(dir, config.FileName), toml+testsOff)
 	assertResult(t, gglint(t, dir, "run", "-format", "text", "-fix", "./fixtests"), result{stderr: configLine(testsOff) + "gglint: refused fixtests/f_test.go: test file excluded when tests are off\n"})
 	if got, want := readFile(t, filepath.Join(dir, "fixtests", "f.go")), "package fixtests\n\nfunc Two() int {\n\treturn 2\n}\n"; got != want {
 		t.Errorf("fixed fixtests/f.go = %q, want %q", got, want)

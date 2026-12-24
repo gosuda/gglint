@@ -5,11 +5,13 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/gosuda/gglint/internal/config"
 )
 
 func TestFixNamesFileInMainModule(t *testing.T) {
 	t.Parallel()
-	dir := workspace(t, "")
+	dir := workspace(t, onlyRulesConfig(t, config.Standard, "gofumpt"))
 	nested, _ := writeNestedFixable(t, dir)
 
 	got := gglint(t, dir, "run", "-fix", "./nested/nested.go")
@@ -23,7 +25,7 @@ func TestFixNamesFileInMainModule(t *testing.T) {
 
 func TestFixDoesNotRewriteNamedVendoredFile(t *testing.T) {
 	t.Parallel()
-	dir := workspace(t, "")
+	dir := workspace(t, onlyRulesConfig(t, config.Standard, "gofumpt"))
 	vendored := filepath.Join(dir, "vendor", "dep")
 	if err := os.MkdirAll(vendored, 0o750); err != nil {
 		t.Fatal(err)
@@ -52,6 +54,7 @@ func TestFixStagesNamedFilePastNestedWorkspace(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	writeFile(t, filepath.Join(root, config.FileName), onlyRulesConfig(t, config.Standard, "gofumpt"))
 	writeFile(t, filepath.Join(root, "go.work"), "go 1.27\n\nuse ./app\n")
 	writeFile(t, filepath.Join(root, "app", "go.mod"), "module example.com/app\n")
 	writeFile(t, filepath.Join(root, "app", "go.work"), "go 1.27\n\nuse ./tools\n")

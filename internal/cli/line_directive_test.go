@@ -5,12 +5,15 @@ import (
 	"path/filepath"
 	"slices"
 	"testing"
+
+	"github.com/gosuda/gglint/internal/config"
 )
 
 func TestNolintKeepsUnrelatedRemappedDiagnostics(t *testing.T) {
 	t.Parallel()
 	const testsOff = "[run]\ntests = false\n"
-	dir := workspace(t, testsOff)
+	toml := onlyRulesConfig(t, config.Standard, "printf", "nolint") + testsOff
+	dir := workspace(t, toml)
 	src := "package a\n\nimport \"fmt\"\n\n" +
 		"func logf(format string, args ...any) { fmt.Printf(format, args...) }\n\n" +
 		"func Bad() {\n" +
