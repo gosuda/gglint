@@ -829,3 +829,123 @@ func assignedLiteralResultGateUsesReplacement(swap bool) error {
 	})
 	return b.Wait()
 }
+
+func optionalSavedLiteralGateStillSelfWaits(enforce, swap bool) error {
+	var a, b errgroup.Group
+	p := &a
+	changed := func() bool {
+		if !swap {
+			return false
+		}
+		p = &b
+		return true
+	}()
+	if enforce {
+		if !changed {
+			return nil
+		}
+	}
+	p.Go(func() error {
+		p = &a
+		return p.Wait() // want "so it waits for itself"
+	})
+	return b.Wait()
+}
+
+func varSavedLiteralResultStillSelfWaits(swap bool) error {
+	var a, b errgroup.Group
+	p := &a
+	var changed = func() bool {
+		if swap {
+			p = &b
+		}
+		return true
+	}()
+	if !changed {
+		return nil
+	}
+	p.Go(func() error {
+		p = &a
+		return p.Wait() // want "so it waits for itself"
+	})
+	return b.Wait()
+}
+
+func loggingSavedResultStillSelfWaits(swap bool) error {
+	var a, b errgroup.Group
+	p := &a
+	changed := func() bool {
+		if swap {
+			p = &b
+		}
+		return true
+	}()
+	if changed {
+		println("checked")
+	}
+	p.Go(func() error {
+		p = &a
+		return p.Wait() // want "so it waits for itself"
+	})
+	return b.Wait()
+}
+
+func laterSavedCheckStillSelfWaits(swap bool) error {
+	var a, b errgroup.Group
+	p := &a
+	changed := func() bool {
+		if !swap {
+			return false
+		}
+		p = &b
+		return true
+	}()
+	p.Go(func() error {
+		p = &a
+		return p.Wait() // want "so it waits for itself"
+	})
+	if !changed {
+		return nil
+	}
+	return b.Wait()
+}
+
+func pointerChangedSavedResultStillSelfWaits(swap bool) error {
+	var a, b errgroup.Group
+	p := &a
+	changed := func() bool {
+		if !swap {
+			return false
+		}
+		p = &b
+		return true
+	}()
+	slot := &changed
+	*slot = true
+	if !changed {
+		return nil
+	}
+	p.Go(func() error {
+		p = &a
+		return p.Wait() // want "so it waits for itself"
+	})
+	return b.Wait()
+}
+
+func rangeCounterRewriteStillSelfWaits() error {
+	var a, b errgroup.Group
+	p := &a
+	for i := 0; i < 2; i++ {
+		for _, i = range []int{1} {
+		}
+		if i == 0 {
+			p = &b
+			continue
+		}
+		p.Go(func() error {
+			p = &a
+			return p.Wait() // want "so it waits for itself"
+		})
+	}
+	return b.Wait()
+}

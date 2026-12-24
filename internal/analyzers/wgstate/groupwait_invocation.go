@@ -167,7 +167,7 @@ func (s *bindingSearch) interferenceProjections(graph *flow.Graph) ([]ast.Node, 
 		proof := s.invocationWriteProof(call, s.interfering, memo)
 		blocks, uncertain := s.invocationBlocksLaunch(graph, call, proof)
 		if uncertain {
-			return nil, false
+			continue
 		}
 		if blocks {
 			nodes = append(nodes, call)
@@ -188,8 +188,15 @@ func (s *bindingSearch) invocationBlocksLaunch(graph *flow.Graph, call *ast.Call
 		return false, true
 	case resultExact:
 	}
-	permits, connected := s.bypassCanReachLaunch(graph, targets, proof)
-	if !connected {
+	guards, uncertain := restrictiveResultGuards(graph, targets, s.launchSite(graph))
+	if uncertain {
+		return false, true
+	}
+	if len(guards) == 0 {
+		return false, false
+	}
+	permits, unknown := s.bypassCanReachLaunch(guards, proof)
+	if unknown {
 		return false, true
 	}
 	return !permits, false
@@ -239,6 +246,10 @@ func invocationResultBinding(info *types.Info, parents map[ast.Node]ast.Node, ca
 		return valueSpecResultBinding(info, stmt, call)
 	case *ast.GenDecl:
 		return genDeclResultBinding(info, stmt, call)
+	case *ast.DeclStmt:
+		if decl, ok := stmt.Decl.(*ast.GenDecl); ok {
+			return genDeclResultBinding(info, decl, call)
+		}
 	}
 	return nil, false, false
 }
@@ -318,13 +329,16 @@ func (s *bindingSearch) savedResultControl(call *ast.CallExpr, obj types.Object)
 	}
 	var targets []resultControlTarget
 	for _, use := range uses {
+		if addressTakenUse(s.parents, use) {
+			return nil, resultUncertain
+		}
 		branch, positive, control := s.resultUseControl(use, obj)
 		if control == resultExact {
 			targets = append(targets, resultControlTarget{branch: branch, positive: positive})
 		}
 	}
 	if len(targets) == 0 {
-		return nil, resultUncertain
+		return nil, resultUncontrolled
 	}
 	return targets, resultExact
 }
@@ -339,6 +353,11 @@ func objectUses(info *types.Info, owner ast.Node, obj types.Object) []*ast.Ident
 		return true
 	})
 	return uses
+}
+
+func addressTakenUse(parents map[ast.Node]ast.Node, use *ast.Ident) bool {
+	unary, ok := parents[use].(*ast.UnaryExpr)
+	return ok && unary.Op == token.AND && ast.Unparen(unary.X) == ast.Expr(use)
 }
 
 func (s *bindingSearch) resultUseControl(use *ast.Ident, obj types.Object) (*ast.IfStmt, bool, resultControl) {
@@ -414,12 +433,31 @@ func conditionCallPolarity(cond ast.Expr, call *ast.CallExpr) (positive, ok bool
 	return !negative, true
 }
 
-func resultValuePermittingLaunch(graph *flow.Graph, branch *ast.IfStmt, positive bool, site ast.Node) (value, ok bool) {
-	requiredCondition, ok := requiredConditionForLaunch(graph, branch, site)
-	if !ok {
-		return false, false
+func resultValuePermittingLaunch(graph *flow.Graph, branch *ast.IfStmt, positive bool, site ast.Node) (value, restrictive, ok bool) {
+	requiredCondition, restrictive, ok := requiredConditionForLaunch(graph, branch, site)
+	if !ok || !restrictive {
+		return false, restrictive, ok
 	}
-	return requiredCondition == positive, true
+	return requiredCondition == positive, true, true
+}
+
+func restrictiveResultGuards(graph *flow.Graph, targets []resultControlTarget, site ast.Node) (guards []bool, uncertain bool) {
+	if graph == nil {
+		return nil, len(targets) > 0
+	}
+	for _, target := range targets {
+		if !graph.Dominates(target.branch, site) {
+			continue
+		}
+		required, restrictive, ok := resultValuePermittingLaunch(graph, target.branch, target.positive, site)
+		if !ok {
+			return nil, true
+		}
+		if restrictive {
+			guards = append(guards, required)
+		}
+	}
+	return guards, false
 }
 
 func controllingResultIf(parents map[ast.Node]ast.Node, call *ast.CallExpr) (*ast.IfStmt, bool, bool) {
@@ -438,22 +476,22 @@ func controllingResultIf(parents map[ast.Node]ast.Node, call *ast.CallExpr) (*as
 	return nil, false, false
 }
 
-func requiredConditionForLaunch(graph *flow.Graph, branch *ast.IfStmt, site ast.Node) (required, ok bool) {
+func requiredConditionForLaunch(graph *flow.Graph, branch *ast.IfStmt, site ast.Node) (required, restrictive, ok bool) {
 	if nodeContains(branch.Body, site) {
-		return true, true
+		return true, true, true
 	}
 	if nodeContains(branch.Else, site) {
-		return false, true
+		return false, true, true
 	}
 	thenReaches := branchCanReach(graph, branch.Body, site)
 	elseReaches := branchCanReach(graph, branch.Else, site)
 	if !thenReaches && elseReaches {
-		return false, true
+		return false, true, true
 	}
 	if thenReaches && !elseReaches {
-		return true, true
+		return true, true, true
 	}
-	return false, false
+	return false, false, thenReaches && elseReaches
 }
 
 func branchCanReach(graph *flow.Graph, node, site ast.Node) bool {
@@ -466,36 +504,26 @@ func branchCanReach(graph *flow.Graph, node, site ast.Node) bool {
 	return graph != nil && graph.Reaches(node, site, nil)
 }
 
-func (s *bindingSearch) bypassCanReachLaunch(graph *flow.Graph, targets []resultControlTarget, proof *invocationWriteProof) (permits, connected bool) {
+func (s *bindingSearch) bypassCanReachLaunch(guards []bool, proof *invocationWriteProof) (permits, unknown bool) {
 	for _, node := range proof.bypassReturns {
 		value, ok := constantReturnBool(s.info, node)
 		if !ok {
-			return false, false
+			return false, true
 		}
-		excluded, guards := s.returnExcludedByGuards(graph, targets, value)
-		if !guards {
-			return false, false
-		}
-		connected = true
-		if !excluded {
-			return true, true
+		if !returnExcludedByGuards(guards, value) {
+			return true, false
 		}
 	}
-	return false, connected
+	return false, false
 }
 
-func (s *bindingSearch) returnExcludedByGuards(graph *flow.Graph, targets []resultControlTarget, value bool) (excluded, connected bool) {
-	for _, target := range targets {
-		required, ok := resultValuePermittingLaunch(graph, target.branch, target.positive, s.launchSite(graph))
-		if !ok {
-			continue
-		}
-		connected = true
+func returnExcludedByGuards(guards []bool, value bool) bool {
+	for _, required := range guards {
 		if value != required {
-			return true, true
+			return true
 		}
 	}
-	return false, connected
+	return false
 }
 
 func (s *bindingSearch) launchSite(graph *flow.Graph) ast.Node {
@@ -695,25 +723,40 @@ func unitPostIncrement(info *types.Info, post ast.Stmt, obj types.Object) bool {
 	return ok && info.Uses[ident] == obj
 }
 
+func rangeTargetWrites(info *types.Info, target ast.Expr, obj types.Object) bool {
+	if target == nil {
+		return false
+	}
+	ident, ok := ast.Unparen(target).(*ast.Ident)
+	if !ok {
+		return true
+	}
+	return info.Uses[ident] == obj || info.Defs[ident] == obj
+}
+
 func loopCounterReassigned(info *types.Info, body *ast.BlockStmt, obj types.Object) bool {
 	reassigned := false
 	ast.Inspect(body, func(n ast.Node) bool {
 		if reassigned {
 			return false
 		}
-		switch n := n.(type) {
-		case *ast.AssignStmt:
-			if assignmentTouches(info, n, obj) {
-				reassigned = true
-			}
-		case *ast.IncDecStmt:
-			if ident, ok := ast.Unparen(n.X).(*ast.Ident); ok && info.Uses[ident] == obj {
-				reassigned = true
-			}
-		}
+		reassigned = nodeWritesObject(info, n, obj)
 		return !reassigned
 	})
 	return reassigned
+}
+
+func nodeWritesObject(info *types.Info, node ast.Node, obj types.Object) bool {
+	switch node := node.(type) {
+	case *ast.AssignStmt:
+		return assignmentTouches(info, node, obj)
+	case *ast.RangeStmt:
+		return rangeTargetWrites(info, node.Key, obj) || rangeTargetWrites(info, node.Value, obj)
+	case *ast.IncDecStmt:
+		ident, ok := ast.Unparen(node.X).(*ast.Ident)
+		return ok && info.Uses[ident] == obj
+	}
+	return false
 }
 
 var comparisonOutcomes = map[token.Token][3]bool{
