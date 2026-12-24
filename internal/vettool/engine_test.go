@@ -18,6 +18,7 @@ import (
 	"golang.org/x/tools/go/analysis/checker"
 	"golang.org/x/tools/go/packages"
 
+	"github.com/gosuda/gglint/internal/analyzertest"
 	"github.com/gosuda/gglint/internal/config"
 	"github.com/gosuda/gglint/internal/rules"
 )
@@ -134,7 +135,7 @@ func loadTinyPackage(t *testing.T) *packages.Package {
 		Context: t.Context(),
 		Dir:     dir,
 		Mode: packages.NeedName | packages.NeedFiles | packages.NeedCompiledGoFiles | packages.NeedImports |
-			packages.NeedDeps | packages.NeedTypes | packages.NeedSyntax | packages.NeedTypesInfo |
+			packages.NeedTypes | packages.NeedSyntax | packages.NeedTypesInfo |
 			packages.NeedTypesSizes | packages.NeedModule,
 		Env: append(os.Environ(), "GO111MODULE=on", "GOFLAGS=-mod=mod", "GOWORK=off", "GOPROXY=off", "GOTOOLCHAIN=local"),
 	}
@@ -153,7 +154,7 @@ func analyzeWithEngine(cfg config.Config, pkg *packages.Package) error {
 	if err != nil {
 		return fmt.Errorf("mode %v: newEngine: %w", cfg.Mode, err)
 	}
-	graph, err := checker.Analyze(e.reporting(selected), []*packages.Package{pkg}, nil)
+	graph, err := checker.Analyze(e.reporting(selected), analyzertest.RootOnlyPackages([]*packages.Package{pkg}), nil)
 	if err != nil {
 		return fmt.Errorf("mode %v: analyze: %w", cfg.Mode, err)
 	}
