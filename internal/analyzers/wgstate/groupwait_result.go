@@ -44,7 +44,12 @@ func (s *bindingSearch) bypassReturnCanLaunch(graph *flow.Graph, call *ast.CallE
 	if ok {
 		return s.resultCanReachLaunch(graph, call, targets, site, value), false
 	}
-	if !s.resultCanReachLaunch(graph, call, targets, site, false) && !s.resultCanReachLaunch(graph, call, targets, site, true) {
+	falseReaches := s.resultCanReachLaunch(graph, call, targets, site, false)
+	trueReaches := s.resultCanReachLaunch(graph, call, targets, site, true)
+	if falseReaches && trueReaches {
+		return true, false
+	}
+	if !falseReaches && !trueReaches {
 		return false, false
 	}
 	return false, true
@@ -187,6 +192,9 @@ func (s *bindingSearch) resultControlTargets(uses []*ast.Ident, obj types.Object
 		if addressTakenUse(s.parents, use) {
 			return nil, resultUnconstrained
 		}
+		if s.plainPrintRead(use) {
+			continue
+		}
 		branch, control := s.resultUseControl(use, obj)
 		switch control {
 		case resultExact:
@@ -220,6 +228,23 @@ func objectUses(info *types.Info, owner ast.Node, obj types.Object) []*ast.Ident
 func addressTakenUse(parents map[ast.Node]ast.Node, use *ast.Ident) bool {
 	unary, ok := parents[use].(*ast.UnaryExpr)
 	return ok && unary.Op == token.AND && ast.Unparen(unary.X) == ast.Expr(use)
+}
+
+func (s *bindingSearch) plainPrintRead(use *ast.Ident) bool {
+	stmt, ok := surroundingStatement(s.parents, use).(*ast.ExprStmt)
+	if !ok {
+		return false
+	}
+	call, ok := ast.Unparen(stmt.X).(*ast.CallExpr)
+	if !ok || !nodeContains(call, use) {
+		return false
+	}
+	ident, ok := ast.Unparen(call.Fun).(*ast.Ident)
+	if !ok || (ident.Name != "print" && ident.Name != "println") {
+		return false
+	}
+	_, ok = s.info.Uses[ident].(*types.Builtin)
+	return ok
 }
 
 func (s *bindingSearch) resultUseControl(use *ast.Ident, obj types.Object) (*ast.IfStmt, resultControl) {

@@ -663,6 +663,61 @@ func guardedLiteralUnknownReturnKeepsReceiverUnknown(swap bool) error {
 	return b.Wait()
 }
 
+func emptyResultGateStillSelfWaits(swap bool) error {
+	var a, b errgroup.Group
+	p := &a
+	changed := func() bool {
+		if swap {
+			p = &b
+		}
+		return false
+	}()
+	if changed {
+	}
+	p.Go(func() error {
+		p = &a
+		return p.Wait() // want "so it waits for itself"
+	})
+	return a.Wait()
+}
+
+func printSavedResultStillSelfWaits(swap bool) error {
+	var a, b errgroup.Group
+	p := &a
+	changed := func() bool {
+		if swap {
+			p = &b
+		}
+		return true
+	}()
+	println(changed)
+	p.Go(func() error {
+		p = &a
+		return p.Wait() // want "so it waits for itself"
+	})
+	return a.Wait()
+}
+
+func loggingBranchUnknownReturnStillSelfWaits(swap bool) error {
+	var a, b errgroup.Group
+	p := &a
+	changed := func() bool {
+		if !swap {
+			return swap
+		}
+		p = &b
+		return true
+	}()
+	if changed {
+		println("receiver changed")
+	}
+	p.Go(func() error {
+		p = &a
+		return p.Wait() // want "so it waits for itself"
+	})
+	return b.Wait()
+}
+
 func firstIterationRebindingBeforeLaterLaunch() error {
 	var a, b errgroup.Group
 	var counts [1]int

@@ -541,11 +541,30 @@ type constrainedSearch struct {
 }
 
 func (s *constrainedSearch) push(node ast.Node) {
-	for index, next := range s.graph.next(node) {
-		if s.allowEdge == nil || s.allowEdge(node, index) {
-			s.stack = append(s.stack, next)
-		}
+	s.stack = append(s.stack, s.graph.constrainedNext(node, s.allowEdge)...)
+}
+
+func (g *Graph) constrainedNext(node ast.Node, allowEdge func(ast.Node, int) bool) []ast.Node {
+	b := g.index[node]
+	if b == nil {
+		return nil
 	}
+	index, ok := g.pos[node]
+	if !ok {
+		return nil
+	}
+	if index+1 < len(b.Nodes) {
+		return []ast.Node{b.Nodes[index+1]}
+	}
+	var out []ast.Node
+	for edge, succ := range b.Succs {
+		if allowEdge != nil && !allowEdge(node, edge) {
+			continue
+		}
+		seen := map[*cfg.Block]bool{}
+		g.entries(succ, seen, &out)
+	}
+	return out
 }
 
 func (s *constrainedSearch) step() bool {
