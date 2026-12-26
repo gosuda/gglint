@@ -152,7 +152,7 @@ func TestUpdate_preservesNewerInstallation(t *testing.T) {
 	t.Parallel()
 	newer := updateConfig(t, release(t, "linux"))
 	older := newer
-	srv := releaseWith(t, "linux", "amd64", "v1.0.0", "stale binary")
+	srv := releaseWith(t, older.GOOS, older.GOARCH, "v1.0.0", "stale binary")
 	older.Repo, older.Client = srv.URL, srv.Client()
 	// The newer invocation completes while the older download is verified.
 	older.Verify = func(ctx context.Context, _, _ string) error {
@@ -171,7 +171,7 @@ func TestUpdate_simultaneousOlderCannotDowngradeNewerInstallation(t *testing.T) 
 	t.Parallel()
 	newer := updateConfig(t, release(t, "linux"))
 	older := newer
-	srv := releaseWith(t, "linux", "amd64", "v1.0.0", "stale binary")
+	srv := releaseWith(t, older.GOOS, older.GOARCH, "v1.0.0", "stale binary")
 	older.Repo, older.Client = srv.URL, srv.Client()
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
