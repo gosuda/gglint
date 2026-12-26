@@ -167,6 +167,85 @@ func TestUpdate_preservesNewerInstallation(t *testing.T) {
 	}
 }
 
+func TestUpdate_simultaneousOlderCannotDowngradeNewerInstallation(t *testing.T) {
+	t.Parallel()
+	newer := updateConfig(t, release(t, "linux"))
+	older := newer
+	srv := releaseWith(t, "linux", "amd64", "v1.0.0", "stale binary")
+	older.Repo, older.Client = srv.URL, srv.Client()
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	olderEntered := make(chan struct{}, 1)
+	newerEntered := make(chan struct{}, 1)
+	releaseOlder := make(chan struct{})
+	releaseNewer := make(chan struct{})
+	older.Verify = func(ctx context.Context, _, _ string) error {
+		olderEntered <- struct{}{}
+		select {
+		case <-releaseOlder:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	newer.Verify = func(ctx context.Context, _, _ string) error {
+		newerEntered <- struct{}{}
+		select {
+		case <-releaseNewer:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	type outcome struct {
+		res selfupdate.Result
+		err error
+	}
+	olderDone := make(chan outcome, 1)
+	newerDone := make(chan outcome, 1)
+	go func() {
+		res, err := selfupdate.Update(ctx, older)
+		olderDone <- outcome{res, err}
+	}()
+	go func() {
+		res, err := selfupdate.Update(ctx, newer)
+		newerDone <- outcome{res, err}
+	}()
+	for _, entered := range []chan struct{}{olderEntered, newerEntered} {
+		select {
+		case <-entered:
+		case <-ctx.Done():
+			t.Fatalf("an update did not reach verification while the other was running: %v", ctx.Err())
+		}
+	}
+	close(releaseNewer)
+	var newerOutcome outcome
+	select {
+	case newerOutcome = <-newerDone:
+	case <-ctx.Done():
+		t.Fatalf("newer update did not finish after release: %v", ctx.Err())
+	}
+	if newerOutcome.err != nil || !newerOutcome.res.Updated {
+		t.Fatalf("newer update: %+v, %v; want an installed update", newerOutcome.res, newerOutcome.err)
+	}
+	if got := installed(t, older.Exe); got != "new binary" {
+		t.Fatalf("binary before the older update finished is %q, want the newer %q", got, "new binary")
+	}
+	close(releaseOlder)
+	var olderOutcome outcome
+	select {
+	case olderOutcome = <-olderDone:
+	case <-ctx.Done():
+		t.Fatalf("older update did not finish after release: %v", ctx.Err())
+	}
+	if olderOutcome.err == nil || olderOutcome.res.Updated {
+		t.Fatalf("older update: %+v, %v; want refusal after the newer installation", olderOutcome.res, olderOutcome.err)
+	}
+	if got := installed(t, older.Exe); got != "new binary" {
+		t.Fatalf("binary after the older update finished is %q, want the newer %q, not the stale %q", got, "new binary", "stale binary")
+	}
+}
+
 func TestUpdate_stalledRequestHonorsDeadline(t *testing.T) {
 	t.Parallel()
 	srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
