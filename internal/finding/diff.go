@@ -29,8 +29,8 @@ func ResolveRevision(ctx context.Context, dir, rev string, patterns ...string) (
 	if err != nil {
 		return "", err
 	}
-	if err := checkNamedFiles(root, dir, patterns); err != nil {
-		return "", err
+	if selectionErr := checkNamedFiles(root, dir, patterns); selectionErr != nil {
+		return "", selectionErr
 	}
 	pinned, err := resolvePinned(ctx, dir, rev)
 	if err != nil {
@@ -48,11 +48,15 @@ func checkNamedFiles(root, dir string, patterns []string) error {
 		if !filepath.IsAbs(path) {
 			path = filepath.Join(dir, path)
 		}
+		info, err := os.Stat(path)
+		if err != nil || info.IsDir() {
+			continue
+		}
 		physical, err := filepath.EvalSymlinks(path)
 		if err != nil {
 			return fmt.Errorf("diff: resolve %q: %w", pattern, err)
 		}
-		if _, err := workTreePath(root, dir, physical); err != nil {
+		if _, err = workTreePath(root, dir, physical); err != nil {
 			return err
 		}
 	}

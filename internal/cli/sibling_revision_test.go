@@ -91,6 +91,21 @@ func TestNewFromRevSiblingSelectionExcludesUnselectedChangedPackages(t *testing.
 	}
 }
 
+func TestNewFromRevPackageEndingInGo(t *testing.T) {
+	t.Parallel()
+	const file = "checks.go/checks.go"
+	dir := gitWorkspace(t, map[string]string{file: "package checks\n"})
+	writeFile(t, filepath.Join(dir, file), "package checks\n\nimport \"fmt\"\n\nfunc Bad() { fmt.Printf(\"%d\", \"not an integer\") }\n")
+	for _, pattern := range []string{"example.com/modes/checks.go", "./checks.go", "./checks.go/checks.go"} {
+		doc, _ := lintJSONStderr(t, dir, configFileLine, "-new-from-rev", "HEAD", pattern)
+		got := located(doc, func(jsonFinding) bool { return true })
+		want := []string{at(t, dir, "printf", file, "fmt.Printf")}
+		if !slices.Equal(got, want) {
+			t.Errorf("findings for %s = %v, want %v", pattern, got, want)
+		}
+	}
+}
+
 func TestNewFromRevExplicitExternalFileIsDiffError(t *testing.T) {
 	t.Parallel()
 	dir := gitWorkspace(t, nil)
