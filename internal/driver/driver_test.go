@@ -93,7 +93,7 @@ func TestVetMapsEachDiagnosticFieldOntoTheFinding(t *testing.T) {
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			t.Setenv("PATH", installGo(t, goRun{stdout: `{"m/a":{"modernize_forvar":[` + c.diagnostic + `]}}` + "\n"})+string(os.PathListSeparator)+os.Getenv("PATH"))
-			got, err := driver.Vet(t.Context(), invocation(t.TempDir()))
+			got, _, err := driver.Vet(t.Context(), invocation(t.TempDir()))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -113,7 +113,7 @@ func TestVetCollectsEveryPackageAndAnalyzerInTheStream(t *testing.T) {
 	stream := `{"m/a":{"printf":[{"posn":"/w/a.go:1:1","message":"a1"}],"nilness":[{"posn":"/w/a.go:2:1","message":"a2"}]}}` + "\n" +
 		`{"m/b":{"printf":[{"posn":"/w/b.go:1:1","message":"b1"},{"posn":"/w/b.go:2:1","message":"b2"}]}}` + "\n"
 	t.Setenv("PATH", installGo(t, goRun{stdout: stream})+string(os.PathListSeparator)+os.Getenv("PATH"))
-	got, err := driver.Vet(t.Context(), invocation(t.TempDir()))
+	got, _, err := driver.Vet(t.Context(), invocation(t.TempDir()))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -129,12 +129,40 @@ func TestVetCollectsEveryPackageAndAnalyzerInTheStream(t *testing.T) {
 
 func TestVetCleanOutputHasNoFindingsAndNoError(t *testing.T) {
 	t.Setenv("PATH", os.Getenv("PATH"))
-	for _, stdout := range []string{"", "{}\n", `{"m/a":{}}`, `{"m/a":{"printf":[]}}` + "\n" + `{"m/b":{"nilness":[]}}`} {
+	for _, stdout := range []string{"", "null", "{}\n", `{"m/a":{}}`, `{"m/a":{"printf":[]}}` + "\n" + `{"m/b":{"nilness":[]}}`} {
 		t.Run(strconv.Quote(stdout), func(t *testing.T) {
 			t.Setenv("PATH", installGo(t, goRun{stdout: stdout, stderr: "go: downloading example.com/x v1.0.0\n"})+string(os.PathListSeparator)+os.Getenv("PATH"))
-			got, err := driver.Vet(t.Context(), invocation(t.TempDir()))
+			got, reusable, err := driver.Vet(t.Context(), invocation(t.TempDir()))
+			if err != nil || len(got) != 0 || reusable {
+				t.Fatalf("Vet = %+v, %v, reusable=%v; want no findings and no error and not reusable", got, err, reusable)
+			}
+		})
+	}
+}
+
+func TestVetRequiresCompleteCleanReports(t *testing.T) {
+	path := os.Getenv("PATH")
+	t.Setenv("PATH", path)
+	cases := []struct {
+		stream   string
+		reusable bool
+	}{
+		{stream: "", reusable: false},
+		{stream: "{}\n", reusable: true},
+		{stream: "{}\n{}\n", reusable: true},
+		{stream: "null\n", reusable: false},
+		{stream: "{}\nnull\n", reusable: false},
+		{stream: `{"m/a":{"printf":[]}}`, reusable: false},
+	}
+	for _, c := range cases {
+		t.Run(strconv.Quote(c.stream), func(t *testing.T) {
+			t.Setenv("PATH", installGo(t, goRun{stdout: c.stream})+string(os.PathListSeparator)+path)
+			got, reusable, err := driver.Vet(t.Context(), invocation(t.TempDir()))
 			if err != nil || len(got) != 0 {
 				t.Fatalf("Vet = %+v, %v; want no findings and no error", got, err)
+			}
+			if reusable != c.reusable {
+				t.Fatalf("reusable = %v, want %v", reusable, c.reusable)
 			}
 		})
 	}
@@ -151,7 +179,7 @@ func TestVetAnalyzerErrorObjectIsInternalError(t *testing.T) {
 	for name, stdout := range cases {
 		t.Run(name, func(t *testing.T) {
 			t.Setenv("PATH", installGo(t, goRun{stdout: stdout})+string(os.PathListSeparator)+os.Getenv("PATH"))
-			got, err := driver.Vet(t.Context(), invocation(t.TempDir()))
+			got, _, err := driver.Vet(t.Context(), invocation(t.TempDir()))
 			if want := "internal: m/z: nilness: boom"; err == nil || err.Error() != want {
 				t.Fatalf("error = %v, want %q", err, want)
 			}
@@ -174,7 +202,7 @@ func TestVetMalformedStdoutIsLoadError(t *testing.T) {
 	} {
 		t.Run(stdout, func(t *testing.T) {
 			t.Setenv("PATH", installGo(t, goRun{stdout: stdout})+string(os.PathListSeparator)+os.Getenv("PATH"))
-			got, err := driver.Vet(t.Context(), invocation(t.TempDir()))
+			got, _, err := driver.Vet(t.Context(), invocation(t.TempDir()))
 			if err == nil || !strings.HasPrefix(err.Error(), "load: ") {
 				t.Fatalf("error = %v, want a load: error", err)
 			}
@@ -214,7 +242,7 @@ func TestVetTypecheckLineGrammar(t *testing.T) {
 		t.Run(c.line, func(t *testing.T) {
 			stderr := "# m/a\n" + c.line + "\n"
 			t.Setenv("PATH", installGo(t, goRun{stderr: stderr, code: 1})+string(os.PathListSeparator)+os.Getenv("PATH"))
-			got, err := driver.Vet(t.Context(), invocation(work))
+			got, _, err := driver.Vet(t.Context(), invocation(work))
 			if c.want == nil {
 				if want := "load: " + strings.TrimSpace(stderr); err == nil || err.Error() != want {
 					t.Fatalf("error = %v, want %q", err, want)
@@ -237,7 +265,7 @@ func TestVetFailureKeepsAnalyzerFindingsBesideTypecheck(t *testing.T) {
 		stderr: "# m/a\n/w/a.go:4:2: undefined: x\n",
 		code:   1,
 	})+string(os.PathListSeparator)+os.Getenv("PATH"))
-	got, err := driver.Vet(t.Context(), invocation(t.TempDir()))
+	got, _, err := driver.Vet(t.Context(), invocation(t.TempDir()))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -275,7 +303,7 @@ func TestGoCommandLine(t *testing.T) {
 			if c.fix {
 				_, err = driver.Fix(t.Context(), inv)
 			} else {
-				_, err = driver.Vet(t.Context(), inv)
+				_, _, err = driver.Vet(t.Context(), inv)
 			}
 			if err != nil {
 				t.Fatal(err)
@@ -356,7 +384,7 @@ func TestFixRejectsTruncatedReportBeforeCollectingFiles(t *testing.T) {
 func TestMissingGoCommandIsLoadError(t *testing.T) {
 	t.Setenv("PATH", t.TempDir())
 	inv := invocation(t.TempDir())
-	if _, err := driver.Vet(t.Context(), inv); err == nil || !strings.HasPrefix(err.Error(), "load: ") {
+	if _, _, err := driver.Vet(t.Context(), inv); err == nil || !strings.HasPrefix(err.Error(), "load: ") {
 		t.Fatalf("Vet error = %v, want a load: error", err)
 	}
 	if _, err := driver.Fix(t.Context(), inv); err == nil || !strings.HasPrefix(err.Error(), "load: ") {
@@ -369,7 +397,7 @@ func TestCanceledContextIsReportedAsCancellation(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	inv := invocation(t.TempDir())
-	got, err := driver.Vet(ctx, inv)
+	got, _, err := driver.Vet(ctx, inv)
 	if !errors.Is(err, context.Canceled) || got != nil {
 		t.Fatalf("Vet = %+v, %v; want no findings and context.Canceled", got, err)
 	}
