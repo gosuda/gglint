@@ -1,9 +1,12 @@
 package cli_test
 
 import (
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/gosuda/gglint/internal/config"
 )
 
 func TestFixPreflightsRevision(t *testing.T) {
@@ -72,5 +75,18 @@ func TestFixRangeFiltersAgainstEditedLines(t *testing.T) {
 	line, _ := position(t, dir, "a/a.go", printfVerb("x"))
 	if _, ok := findAt(doc, "printf", "a/a.go", line); !ok {
 		t.Fatalf("missing post-fix range diagnostic on line %d: %+v", line, doc)
+	}
+}
+
+func TestFixAppliesGofumptOutsideGitTree(t *testing.T) {
+	t.Parallel()
+	toml := onlyRulesConfig(t, config.Standard, "gofumpt")
+	dir := workspace(t, toml)
+	if err := os.Remove(filepath.Join(dir, ".git")); err != nil {
+		t.Fatal(err)
+	}
+	assertResult(t, gglint(t, dir, "run", "-fix", "./i"), result{stdout: agentSummary(0, 0, ""), stderr: configLine(toml)})
+	if got, want := readFile(t, filepath.Join(dir, "i", "i.go")), "package i\n\nfunc One() int {\n\treturn 1\n}\n"; got != want {
+		t.Fatalf("i.go = %q, want %q", got, want)
 	}
 }
