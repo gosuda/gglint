@@ -35,13 +35,14 @@ func (c Config) Encode() []byte {
 	return data
 }
 
-func Decode(data []byte) (Config, error) {
+func Decode(data []byte) (Config, []CompiledExclude, error) {
 	var c Config
 	if err := json.Unmarshal(data, &c, json.RejectUnknownMembers(true)); err != nil {
-		return Config{}, fmt.Errorf("decode config: %w", err)
+		return Config{}, nil, fmt.Errorf("decode config: %w", err)
 	}
-	if _, err := CompileExcludes(c.Excludes); err != nil {
-		return Config{}, err
+	excludes, err := CompileExcludes(c.Excludes)
+	if err != nil {
+		return Config{}, nil, err
 	}
-	return c, nil
+	return c, excludes, nil
 }
