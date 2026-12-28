@@ -22,7 +22,7 @@ func isolateFingerprintTools(t *testing.T, dir string) string {
 		t.Fatal(err)
 	}
 	env := make(map[string]string)
-	if err := json.Unmarshal(out, &env); err != nil {
+	if err = json.Unmarshal(out, &env); err != nil {
 		t.Fatal(err)
 	}
 	env["GOTOOLDIR"] = tools

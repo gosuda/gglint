@@ -186,6 +186,20 @@ func (d *inputDigest) toolchain(ctx context.Context, inv driver.Invocation) erro
 	return d.installation(ctx, inv, goPath, env)
 }
 
+func (d *inputDigest) objdump(tools string) error {
+	objdump := filepath.Join(tools, "objdump")
+	info, err := os.Stat(objdump)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		d.field("cmd/objdump from GOROOT/src")
+		return nil
+	case err != nil || !info.Mode().IsRegular():
+		return errUnverified
+	default:
+		return d.stamp(objdump, info)
+	}
+}
+
 func (d *inputDigest) installation(ctx context.Context, inv driver.Invocation, goPath string, env map[string]string) error {
 	if err := d.buildDirs(env); err != nil {
 		return err
@@ -199,17 +213,8 @@ func (d *inputDigest) installation(ctx context.Context, inv driver.Invocation, g
 			return err
 		}
 	}
-	objdump := filepath.Join(tools, "objdump")
-	info, err := os.Stat(objdump)
-	switch {
-	case errors.Is(err, fs.ErrNotExist):
-		d.field("cmd/objdump from GOROOT/src")
-	case err != nil || !info.Mode().IsRegular():
-		return errUnverified
-	default:
-		if err := d.stamp(objdump, info); err != nil {
-			return err
-		}
+	if err := d.objdump(tools); err != nil {
+		return err
 	}
 	for _, dir := range []string{"src", "pkg/include"} {
 		if err := d.installed(ctx, filepath.Join(env["GOROOT"], dir)); err != nil {
