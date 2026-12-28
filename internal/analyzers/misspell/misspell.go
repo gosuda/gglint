@@ -18,25 +18,75 @@ var Analyzer = &analysis.Analyzer{
 }
 
 func run(pass *analysis.Pass) (any, error) {
-	replacer := misspelllib.New()
-	for _, f := range pass.Files {
-		if err := checkFile(pass, replacer, f); err != nil {
-			return nil, err
+	var trigrams sourceTrigrams
+	sources := make([][]byte, 0, len(pass.Files))
+	var readErr error
+	for _, file := range pass.Files {
+		tf := pass.Fset.File(file.FileStart)
+		src, err := pass.ReadFile(tf.Name())
+		if err != nil {
+			readErr = err
+			break
+		}
+		sources = append(sources, src)
+		trigrams.addSource(src)
+	}
+	if candidates := trigrams.candidatePairs(); len(candidates) > 0 {
+		replacer := &misspelllib.Replacer{Replacements: candidates}
+		replacer.Compile()
+		for i, file := range pass.Files[:len(sources)] {
+			checkFile(pass, replacer, file, sources[i])
 		}
 	}
-	return nil, nil
+	return nil, readErr
 }
 
-func checkFile(pass *analysis.Pass, replacer *misspelllib.Replacer, file *ast.File) error {
-	tf := pass.Fset.File(file.FileStart)
-	src, err := pass.ReadFile(tf.Name())
-	if err != nil {
-		return err
+const (
+	foldedBits     = 5
+	trigramWidth   = 3
+	foldedByteMask = (1 << foldedBits) - 1
+)
+
+type sourceTrigrams [1 << (foldedBits * trigramWidth) / 64]uint64
+
+func foldedTrigram(a, b, c byte) (word int, mask uint64) {
+	index := int(a&foldedByteMask)<<(2*foldedBits) | int(b&foldedByteMask)<<foldedBits | int(c&foldedByteMask)
+	return index / 64, uint64(1) << (index % 64)
+}
+
+func (trigrams *sourceTrigrams) addSource(src []byte) {
+	for i := 0; i+trigramWidth <= len(src); i++ {
+		word, mask := foldedTrigram(src[i], src[i+1], src[i+2])
+		trigrams[word] |= mask
 	}
+}
+
+func (trigrams *sourceTrigrams) containsKey(key string) bool {
+	for i := 0; i+trigramWidth <= len(key); i++ {
+		word, mask := foldedTrigram(key[i], key[i+1], key[i+2])
+		if trigrams[word]&mask == 0 {
+			return false
+		}
+	}
+	return true
+}
+
+func (trigrams *sourceTrigrams) candidatePairs() []string {
+	var pairs []string
+	for i := 0; i+1 < len(misspelllib.DictMain); i += 2 {
+		if trigrams.containsKey(misspelllib.DictMain[i]) {
+			pairs = append(pairs, misspelllib.DictMain[i], misspelllib.DictMain[i+1])
+		}
+	}
+	return pairs
+}
+
+func checkFile(pass *analysis.Pass, replacer *misspelllib.Replacer, file *ast.File, src []byte) {
+	tf := pass.Fset.File(file.FileStart)
 	text := string(src)
 	_, diffs := replacer.ReplaceGo(text)
 	if len(diffs) == 0 {
-		return nil
+		return
 	}
 	// ReplaceGo rechecks entire changed lines, including code next to comments.
 	comments := proseComments(file, tf, text)
@@ -60,7 +110,6 @@ func checkFile(pass *analysis.Pass, replacer *misspelllib.Replacer, file *ast.Fi
 			}},
 		})
 	}
-	return nil
 }
 
 type commentSpan struct{ start, end int }
