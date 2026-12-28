@@ -191,8 +191,23 @@ func (d *inputDigest) installation(ctx context.Context, inv driver.Invocation, g
 		return err
 	}
 	tools := env["GOTOOLDIR"]
-	for _, file := range []string{inv.Exe, inv.ConfigFile, goPath, filepath.Join(env["GOROOT"], "bin", "go"), filepath.Join(tools, "compile"), filepath.Join(tools, "asm")} {
+	for _, file := range []string{
+		inv.Exe, inv.ConfigFile, goPath, filepath.Join(env["GOROOT"], "bin", "go"),
+		filepath.Join(tools, "compile"), filepath.Join(tools, "asm"),
+	} {
 		if err := d.file(ctx, file); err != nil {
+			return err
+		}
+	}
+	objdump := filepath.Join(tools, "objdump")
+	info, err := os.Stat(objdump)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		d.field("cmd/objdump from GOROOT/src")
+	case err != nil || !info.Mode().IsRegular():
+		return errUnverified
+	default:
+		if err := d.stamp(objdump, info); err != nil {
 			return err
 		}
 	}

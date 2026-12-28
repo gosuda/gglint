@@ -26,6 +26,7 @@ func cleanModule(t *testing.T) (dir string, run func(...string) result, vetCount
 set -eu
 if [ "$1" = vet ]; then printf 'v' >> "$VET_LOG"; fi
 if [ "$1" = list ] && [ "${2-}" = -deps ] && [ -f .interrupt-coverage ]; then kill -INT "$PPID"; fi
+if [ "$1" = env ] && [ "${2-}" = -json ] && [ -f .go-env.json ]; then exec cat .go-env.json; fi
 exec "$GO_TOOL" "$@"
 `)
 	if err := os.Chmod(wrapper, 0o750); err != nil {
