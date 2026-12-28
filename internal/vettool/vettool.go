@@ -268,11 +268,7 @@ func build(path, unitConfig string, fix bool) ([]*analysis.Analyzer, error) {
 	if err != nil {
 		return nil, err
 	}
-	cfg, err := config.Decode(data)
-	if err != nil {
-		return nil, err
-	}
-	e, selected, err := newEngine(cfg)
+	e, selected, err := newEngine(data)
 	if err != nil {
 		return nil, err
 	}

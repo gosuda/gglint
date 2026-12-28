@@ -29,20 +29,23 @@ func loadError(message string) error {
 	return errors.New("load: " + message)
 }
 
-func Vet(ctx context.Context, inv Invocation) ([]finding.Finding, error) {
+// Vet returns findings and whether Go emitted only empty package reports
+// on a successful run with no stderr.
+func Vet(ctx context.Context, inv Invocation) ([]finding.Finding, bool, error) {
 	out, err := execute(ctx, inv, "-json")
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	findings, err := decodeJSON(out.stdout)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	typecheck, sourceOnly := parseStderr(out.stderr, inv.WorkDir)
 	if out.failed && !sourceOnly {
-		return nil, loadError(strings.TrimSpace(string(out.stderr)))
+		return nil, false, loadError(strings.TrimSpace(string(out.stderr)))
 	}
-	return append(typecheck, findings...), nil
+	clean := len(findings) == 0 && out.cleanReports()
+	return append(typecheck, findings...), clean, nil
 }
 
 type FixResult struct {
@@ -192,6 +195,18 @@ func Refusals(stderr []byte) []string {
 type output struct {
 	stdout, stderr []byte
 	failed         bool
+}
+
+func (out output) cleanReports() bool {
+	if out.failed || len(out.stderr) != 0 || len(out.stdout) == 0 {
+		return false
+	}
+	for line := range bytes.Lines(out.stdout) {
+		if !bytes.Equal(bytes.TrimSpace(line), []byte("{}")) {
+			return false
+		}
+	}
+	return true
 }
 
 func execute(ctx context.Context, inv Invocation, modeFlags ...string) (output, error) {

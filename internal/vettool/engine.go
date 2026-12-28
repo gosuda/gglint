@@ -55,12 +55,12 @@ type fileState struct {
 	err        error
 }
 
-func newEngine(cfg config.Config) (*engine, []rules.Rule, error) {
-	selected, err := rules.Select(cfg)
+func newEngine(encoded []byte) (*engine, []rules.Rule, error) {
+	cfg, excludes, err := config.Decode(encoded)
 	if err != nil {
 		return nil, nil, err
 	}
-	excludes, err := config.CompileExcludes(cfg.Excludes)
+	selected, err := rules.Select(cfg)
 	if err != nil {
 		return nil, nil, err
 	}
