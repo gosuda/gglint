@@ -7,6 +7,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
+	"strings"
 	"testing"
 )
 
@@ -60,6 +62,7 @@ func TestInstaller(t *testing.T) {
 	}{
 		{"pinned", correct, true},
 		{"latest", correct, true},
+		{"unset CDPATH", correct, true},
 		{"wrong version", "gglint v9.9.8 go1.27.5", false},
 		{"prefix", "gglint " + latest + "0 go1.27.5", false},
 		{"empty", "", false},
@@ -88,6 +91,9 @@ func TestInstaller(t *testing.T) {
 					"$ErrorActionPreference='Stop'; Get-Content -Raw -LiteralPath $env:TEST_INSTALLER | Invoke-Expression")
 			}
 			cmd.Dir = dir
+			if tc.name == "unset CDPATH" {
+				cmd.Env = slices.DeleteFunc(cmd.Environ(), func(entry string) bool { return strings.HasPrefix(entry, "CDPATH=") })
+			}
 			out, err := cmd.CombinedOutput()
 			if (err == nil) != tc.success || bytes.Contains(out, []byte("Installed gglint")) != tc.success {
 				t.Fatalf("install: %v\n%s", err, out)
@@ -110,8 +116,16 @@ func verifyInstall(t *testing.T, r installResult) {
 		t.Fatalf("install directory: %v, %v", entries, err)
 	}
 	if r.scenario == "directory" || r.scenario == "link to directory" {
-		if contents, err := os.ReadDir(r.dest); err != nil || len(contents) != 0 {
-			t.Fatalf("target directory changed: %v, %v", contents, err)
+		if !bytes.Contains(r.out, []byte("is a directory")) {
+			t.Fatalf("no directory diagnostic for %s:\n%s", r.scenario, r.out)
+		}
+		contents, err := os.ReadDir(r.dest)
+		if err != nil || len(contents) != 1 || contents[0].Name() != "keep" {
+			t.Fatalf("target directory contents changed: %v, %v", contents, err)
+		}
+		got, err := os.ReadFile(filepath.Join(r.dest, "keep"))
+		if err != nil || string(got) != "untouched" {
+			t.Fatalf("target file changed: got %q, %v", got, err)
 		}
 		return
 	}
@@ -130,15 +144,8 @@ func prepareDestination(t *testing.T, dest, scenario string) {
 		t.Fatal(err)
 	}
 	switch scenario {
-	case "directory":
-		if err := os.Mkdir(dest, 0o700); err != nil {
-			t.Fatal(err)
-		}
-		return
-	case "link to directory":
-		if err := os.Symlink(t.TempDir(), dest); err != nil {
-			t.Skipf("directory links unavailable: %v", err)
-		}
+	case "directory", "link to directory":
+		prepareInstallerDirectory(t, dest, scenario)
 		return
 	case "latest":
 		return
@@ -162,4 +169,18 @@ func prepareDestination(t *testing.T, dest, scenario string) {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", stubs+string(os.PathListSeparator)+os.Getenv("PATH"))
+}
+
+func prepareInstallerDirectory(t *testing.T, dest, scenario string) {
+	t.Helper()
+	if scenario == "directory" {
+		if err := os.Mkdir(dest, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	} else if err := os.Symlink(t.TempDir(), dest); err != nil {
+		t.Skipf("directory links unavailable: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dest, "keep"), []byte("untouched"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 }
