@@ -6,7 +6,7 @@
 
 One `go vet` linter binary with 104 rules, organized into nested `basic`, `standard`, and `strict` modes.
 
-gglint runs every check through `go vet -vettool`, so the `go` command owns package loading, parallelism, analysis facts, and the cache. gglint selects the rules, filters the findings, and prints the report. The catalog combines `go/analysis` passes, Staticcheck, selected third-party linters, gVisor ports, and analyzers that mirror the LoGOs lint rules.
+gglint runs checks through `go vet -vettool`. Go manages package loading, parallelism, analysis facts and the per-package cache. gglint selects the rules, filters the findings, and prints the report. The catalog combines `go/analysis` passes, Staticcheck, selected third-party linters, gVisor ports, and analyzers that mirror the LoGOs lint rules.
 
 ```text
 $ gglint run -format text
@@ -82,6 +82,10 @@ A clean run prints `gglint: 0 findings in 0 files (mode standard)` and exits 0. 
 `gglint run -h` and `gglint rules -h` print the command's flags to stderr and exit 2.
 
 `rules` and `version` reject extra positional arguments. An explicit empty flag value is a usage error. Omit the flag to keep its default.
+
+On Linux, a repeat of a clean `gglint run` or `gglint run ./...` from a module root can skip `go vet`. gglint checks source contents, configuration, effective Go settings and the file identities of dependencies and tools. It stores one 32-byte digest per module root under `gglint/clean-*` in the user cache. Remove the entry to force another `go vet` invocation.
+
+Fixes, revision filters, other package patterns, workspaces, vendor directories, module replacements, cgo or SWIG dependencies, assembly in modules and embedded assets in the main module use `go vet` as usual. If any input cannot be verified, gglint runs `go vet`.
 
 ### `gglint run`
 
