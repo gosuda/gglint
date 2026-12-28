@@ -60,7 +60,7 @@ func TestFailedCommandsPreserveMixedToolErrors(t *testing.T) {
 					t.Setenv("PATH", installGo(t, goRun{stdout: unrelatedFinding, stderr: stderr, code: 1})+string(os.PathListSeparator)+os.Getenv("PATH"))
 					inv := invocation(t.TempDir())
 					want := "load: " + strings.TrimSpace(stderr)
-					got, err := driver.Vet(t.Context(), inv)
+					got, _, err := driver.Vet(t.Context(), inv)
 					if err == nil || err.Error() != want || got != nil {
 						t.Fatalf("Vet = %+v, %v; want no partial findings and %q", got, err, want)
 					}
@@ -183,7 +183,7 @@ func TestFailedCommandsKeepOrdinarySourceReports(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("PATH", installGo(t, goRun{stdout: unrelatedFinding, stderr: tc.stderr, code: 1})+string(os.PathListSeparator)+os.Getenv("PATH"))
 			inv := invocation(t.TempDir())
-			got, err := driver.Vet(t.Context(), inv)
+			got, _, err := driver.Vet(t.Context(), inv)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -212,7 +212,7 @@ func TestSuccessfulCommandsKeepStderrHandling(t *testing.T) {
 		stderr: "go: an unfamiliar progress notice\n",
 	})+string(os.PathListSeparator)+os.Getenv("PATH"))
 	inv := invocation(t.TempDir())
-	got, err := driver.Vet(t.Context(), inv)
+	got, _, err := driver.Vet(t.Context(), inv)
 	if err != nil || len(got) != 1 || got[0].Rule != "printf" {
 		t.Fatalf("Vet = %+v, %v; want the analyzer finding without an error", got, err)
 	}
@@ -227,7 +227,7 @@ func TestFailedVetKeepsJSONAnalyzerError(t *testing.T) {
 		stderr: "# m/z\n",
 		code:   1,
 	})+string(os.PathListSeparator)+os.Getenv("PATH"))
-	got, err := driver.Vet(t.Context(), invocation(t.TempDir()))
+	got, _, err := driver.Vet(t.Context(), invocation(t.TempDir()))
 	if err == nil || err.Error() != "internal: m/z: nilness: boom" || got != nil {
 		t.Fatalf("Vet = %+v, %v; want no findings and the existing internal: analyzer error", got, err)
 	}
