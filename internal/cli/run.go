@@ -138,7 +138,7 @@ func (s *session) publishClean(stderr io.Writer) int {
 func (s *session) lint(ctx context.Context, stderr io.Writer) ([]finding.Finding, error) {
 	rev := s.opts.newFromRev
 	if rev != "" {
-		resolved, err := finding.ResolveRevision(ctx, s.wd, rev)
+		resolved, err := finding.ResolveRevision(ctx, s.wd, rev, s.opts.patterns...)
 		if err != nil {
 			return nil, err
 		}

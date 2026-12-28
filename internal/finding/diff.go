@@ -20,19 +20,47 @@ var (
 	errOutsideWorkTree = errors.New("outside the work tree")
 )
 
-// ResolveRevision pins the comparison tree before a run can edit any files.
-func ResolveRevision(ctx context.Context, dir, rev string) (string, error) {
+// ResolveRevision checks named files and pins the comparison before a run can edit them.
+func ResolveRevision(ctx context.Context, dir, rev string, patterns ...string) (string, error) {
 	if strings.HasPrefix(rev, "-") {
 		return "", errOptionRevision
 	}
-	if _, err := workTree(ctx, dir); err != nil {
+	root, err := workTree(ctx, dir)
+	if err != nil {
 		return "", err
+	}
+	if selectionErr := checkNamedFiles(root, dir, patterns); selectionErr != nil {
+		return "", selectionErr
 	}
 	pinned, err := resolvePinned(ctx, dir, rev)
 	if err != nil {
 		return "", fmt.Errorf("diff: resolve %q: %w", rev, err)
 	}
 	return pinned, nil
+}
+
+func checkNamedFiles(root, dir string, patterns []string) error {
+	for _, pattern := range patterns {
+		if !strings.HasSuffix(pattern, ".go") {
+			continue
+		}
+		path := filepath.FromSlash(pattern)
+		if !filepath.IsAbs(path) {
+			path = filepath.Join(dir, path)
+		}
+		info, err := os.Stat(path)
+		if err != nil || info.IsDir() {
+			continue
+		}
+		physical, err := filepath.EvalSymlinks(path)
+		if err != nil {
+			return fmt.Errorf("diff: resolve %q: %w", pattern, err)
+		}
+		if _, err = workTreePath(root, dir, physical); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func resolvePinned(ctx context.Context, dir, rev string) (string, error) {
