@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"unicode/utf8"
 
 	"golang.org/x/tools/go/analysis"
 
@@ -115,7 +116,7 @@ func (e *engine) filterReports(a *analysis.Analyzer, r rules.Rule, check string)
 		filtered.ReadFile = func(name string) ([]byte, error) { return e.source(pass, name) }
 		filtered.Report = func(d analysis.Diagnostic) {
 			if e.keep(pass, r, check, d) {
-				pass.Report(withPhysicalPosition(pass, d))
+				pass.Report(withPhysicalPosition(pass, e.compactReport(pass, d)))
 			}
 		}
 		return run(&filtered)
@@ -150,6 +151,69 @@ func withPhysicalPosition(pass *analysis.Pass, d analysis.Diagnostic) analysis.D
 		Message: finding.EncodePhysicalPosition(finding.Position{Path: physical.Filename, Line: physical.Line, Column: physical.Column}),
 	})
 	return d
+}
+
+func (e *engine) compactReport(pass *analysis.Pass, d analysis.Diagnostic) analysis.Diagnostic {
+	if e.fix || len(d.SuggestedFixes) != 1 {
+		return d
+	}
+	fix := d.SuggestedFixes[0]
+	if len(fix.TextEdits) != 1 {
+		return d
+	}
+	edit, ok := e.compactEdit(pass, d, fix.TextEdits[0])
+	if !ok {
+		return d
+	}
+	out := d
+	fix.TextEdits = []analysis.TextEdit{edit}
+	out.SuggestedFixes = []analysis.SuggestedFix{fix}
+	return out
+}
+
+func (e *engine) compactEdit(pass *analysis.Pass, d analysis.Diagnostic, edit analysis.TextEdit) (analysis.TextEdit, bool) {
+	file := fileAt(pass.Files, d.Pos)
+	if file == nil || edit.Pos != file.FileStart || edit.End != file.FileEnd {
+		return edit, false
+	}
+	tf := pass.Fset.File(file.FileStart)
+	src, err := e.source(pass, tf.Name())
+	if err != nil {
+		return edit, false
+	}
+	start, suffix := trimBounds(src, edit.NewText)
+	if start == 0 && suffix == 0 {
+		return edit, false
+	}
+	pos := tf.Pos(start)
+	if pass.Fset.Position(pos).Filename != tf.Name() {
+		return edit, false
+	}
+	return analysis.TextEdit{
+		Pos:     pos,
+		End:     tf.Pos(len(src) - suffix),
+		NewText: slices.Clone(edit.NewText[start : len(edit.NewText)-suffix]),
+	}, true
+}
+
+func trimBounds(src, next []byte) (start, suffix int) {
+	limit := min(len(src), len(next))
+	prefix := 0
+	for prefix < limit && src[prefix] == next[prefix] {
+		prefix++
+		if src[prefix-1] == '\n' {
+			start = prefix
+		}
+	}
+	matched := 0
+	for matched < limit-prefix &&
+		src[len(src)-1-matched] == next[len(next)-1-matched] {
+		matched++
+		if utf8.RuneStart(src[len(src)-matched]) {
+			suffix = matched
+		}
+	}
+	return start, suffix
 }
 
 func (e *engine) keep(pass *analysis.Pass, r rules.Rule, check string, d analysis.Diagnostic) bool {
