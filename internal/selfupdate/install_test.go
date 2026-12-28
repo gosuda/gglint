@@ -64,6 +64,8 @@ func TestInstaller(t *testing.T) {
 		{"latest", correct, true},
 		{"unset CDPATH", correct, true},
 		{"wrong version", "gglint v9.9.8 go1.27.5", false},
+		{"wrong program", "other " + latest + " go1.27.5", false},
+		{"missing tag", "gglint go1.27.5", false},
 		{"prefix", "gglint " + latest + "0 go1.27.5", false},
 		{"empty", "", false},
 		{"nonzero", correct, false},
