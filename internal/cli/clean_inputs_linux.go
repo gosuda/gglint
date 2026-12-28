@@ -65,16 +65,12 @@ func (d *inputDigest) file(ctx context.Context, name string) error {
 }
 
 func (d *inputDigest) installed(ctx context.Context, root string) error {
-	return filepath.WalkDir(root, func(name string, entry fs.DirEntry, err error) error {
+	return filepath.Walk(root, func(name string, info fs.FileInfo, err error) error {
 		if err != nil {
 			return err
 		}
 		if cancelErr := ctx.Err(); cancelErr != nil {
 			return cancelErr
-		}
-		info, err := entry.Info()
-		if err != nil {
-			return err
 		}
 		return d.stamp(name, info)
 	})
