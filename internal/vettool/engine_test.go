@@ -45,7 +45,7 @@ func newPass(t *testing.T, name, src string, report func(analysis.Diagnostic)) *
 
 func newTestEngine(t *testing.T, cfg config.Config) *engine {
 	t.Helper()
-	e, _, err := newEngine(cfg)
+	e, _, err := newEngine(cfg.Encode())
 	if err != nil {
 		t.Fatalf("newEngine: %v", err)
 	}
@@ -150,7 +150,7 @@ func loadTinyPackage(t *testing.T) *packages.Package {
 }
 
 func analyzeWithEngine(cfg config.Config, pkg *packages.Package) error {
-	e, selected, err := newEngine(cfg)
+	e, selected, err := newEngine(cfg.Encode())
 	if err != nil {
 		return fmt.Errorf("mode %v: newEngine: %w", cfg.Mode, err)
 	}

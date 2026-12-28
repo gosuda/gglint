@@ -41,7 +41,7 @@ func TestDecodeInvertsEncodeUpToSortedSlices(t *testing.T) {
 		want.Disable = []string{"closer", "placeholder"}
 		want.BuildTags = []string{"e2e", "integration"}
 		data := populated(m).Encode()
-		got, err := config.Decode(data)
+		got, _, err := config.Decode(data)
 		if err != nil {
 			t.Fatalf("Decode(%s): %v", data, err)
 		}
@@ -76,7 +76,7 @@ func TestEncodeIsInvariantUnderSliceOrder(t *testing.T) {
 
 func TestDecodeRejectsUnknownMembersInvalidValuesAndBadExcludes(t *testing.T) {
 	t.Parallel()
-	if _, err := config.Decode([]byte(`{"mode":"strict","excludes":[{"text":"x"}]}`)); err != nil {
+	if _, _, err := config.Decode([]byte(`{"mode":"strict","excludes":[{"text":"x"}]}`)); err != nil {
 		t.Fatalf("Decode rejected a valid document: %v", err)
 	}
 	bad := map[string]string{
@@ -93,7 +93,7 @@ func TestDecodeRejectsUnknownMembersInvalidValuesAndBadExcludes(t *testing.T) {
 		"empty":                     ``,
 	}
 	for name, doc := range bad {
-		if c, err := config.Decode([]byte(doc)); err == nil {
+		if c, _, err := config.Decode([]byte(doc)); err == nil {
 			t.Errorf("%s: Decode(%s) = %+v, want error", name, doc, c)
 		}
 	}
