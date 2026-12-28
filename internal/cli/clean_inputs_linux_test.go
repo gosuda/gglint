@@ -16,7 +16,7 @@ func isolateFingerprintTools(t *testing.T, dir string) string {
 	}
 	cmd := exec.CommandContext(t.Context(), "go", "env", "-json")
 	cmd.Dir = dir
-	cmd.Env = append(childEnv(t, dir), "GOENV=off", "GOFLAGS=", "GOCACHE="+t.TempDir())
+	cmd.Env = append(childEnv(t, dir), "GOENV=off", "GOFLAGS=", "GOCACHEPROG=", "GOCACHE="+t.TempDir())
 	out, err := cmd.Output()
 	if err != nil {
 		t.Fatal(err)

@@ -34,7 +34,7 @@ exec "$GO_TOOL" "$@"
 	}
 	log := filepath.Join(bin, "calls")
 	writeFile(t, log, "")
-	env := append(childEnv(t, dir), "GOENV=off", "GOFLAGS=", "GO_TOOL="+goTool, "VET_LOG="+log,
+	env := append(childEnv(t, dir), "GOENV=off", "GOFLAGS=", "GOCACHEPROG=", "GO_TOOL="+goTool, "VET_LOG="+log,
 		"PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"), "XDG_CACHE_HOME="+t.TempDir(), "GOCACHE="+filepath.Join(t.TempDir(), "go"))
 	run = func(args ...string) result { return gglintEnv(t, dir, env, args...) }
 	return dir, run, func() int { return len(readFile(t, log)) }
