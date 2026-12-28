@@ -52,6 +52,101 @@ func violationPaths(vs []driver.FixViolation) []string {
 	return out
 }
 
+func TestPackageGoFilesBoundsColdCache(t *testing.T) {
+	cache := t.TempDir()
+	t.Setenv("GOCACHE", cache)
+	t.Setenv("GOWORK", "off")
+	t.Setenv("GOFLAGS", "-mod=readonly")
+	dir := t.TempDir()
+	writeGo(t, dir, "go.mod", "module example.com/selector\n\ngo 1.27\n")
+	writeGo(t, dir, "web.go", "package selector\n\nimport \"net/http\"\n\nvar Status = http.StatusOK\n")
+	writeGo(t, dir, "tag.go", "//go:build special\n\npackage selector\n")
+	writeGo(t, dir, "web_test.go", "package selector\n")
+	writeGo(t, dir, "public_test.go", "package selector_test\n")
+
+	files, err := driver.PackageGoFiles(t.Context(), invocation(dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := os.Getenv("GOCACHE"); got != cache {
+		t.Fatalf("PackageGoFiles changed GOCACHE = %q, want %q", got, cache)
+	}
+	want := []string{
+		filepath.Join(dir, "public_test.go"),
+		filepath.Join(dir, "tag.go"),
+		filepath.Join(dir, "web.go"),
+		filepath.Join(dir, "web_test.go"),
+	}
+	if !slices.Equal(files, want) {
+		t.Fatalf("selected %q, want %q", files, want)
+	}
+
+	var size int64
+	err = filepath.Walk(cache, func(_ string, info os.FileInfo, err error) error {
+		if err == nil && info.Mode().IsRegular() {
+			size += info.Size()
+		}
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const budget = 64 << 10
+	if size > budget {
+		t.Fatalf("selecting four source files left %d retained Go cache bytes, budget %d", size, budget)
+	}
+}
+
+func TestPackageGoFilesRetainsImportedPackageWithDepsFlag(t *testing.T) {
+	dir := t.TempDir()
+	writeGo(t, dir, "go.mod", "module example.com/depsretention\n\ngo 1.27\n")
+	writeGo(t, dir, "app/app.go", "package app\n\nimport \"example.com/depsretention/lib\"\n\nvar Value = lib.Value\n")
+	writeGo(t, dir, "lib/lib.go", "package lib\n\nvar Value = 1\n")
+	t.Setenv("GOWORK", "off")
+	inv := invocation(dir)
+	inv.Patterns = []string{"./app"}
+
+	envDir := t.TempDir()
+	writeGo(t, envDir, "go.env", "GOFLAGS=-deps\n")
+	cases := []struct {
+		name    string
+		goenv   string
+		goflags string
+		want    []string
+	}{
+		{
+			name:    "GOENV off without -deps",
+			goenv:   "off",
+			goflags: "",
+			want:    []string{filepath.Join(dir, "app", "app.go")},
+		},
+		{
+			name:    "GOENV off with -deps in GOFLAGS",
+			goenv:   "off",
+			goflags: "-deps",
+			want:    []string{filepath.Join(dir, "app", "app.go"), filepath.Join(dir, "lib", "lib.go")},
+		},
+		{
+			name:    "GOFLAGS=-deps from GOENV file",
+			goenv:   filepath.Join(envDir, "go.env"),
+			goflags: "",
+			want:    []string{filepath.Join(dir, "app", "app.go"), filepath.Join(dir, "lib", "lib.go")},
+		},
+	}
+	for _, tc := range cases {
+		t.Setenv("GOENV", tc.goenv)
+		t.Setenv("GOFLAGS", tc.goflags)
+		files, err := driver.PackageGoFiles(t.Context(), inv)
+		if err != nil {
+			t.Fatal(err)
+		}
+		slices.Sort(files)
+		if !slices.Equal(files, tc.want) {
+			t.Fatalf("%s: selected %q, want %q", tc.name, files, tc.want)
+		}
+	}
+}
+
 func TestSnapshotReadsOnlySelectedGoFiles(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()

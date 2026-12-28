@@ -70,13 +70,7 @@ func SnapshotPackages(ctx context.Context, inv Invocation) (GoSnapshot, error) {
 type sourceSelection map[string]bool
 
 func selectFiles(ctx context.Context, inv Invocation) (sourceSelection, error) {
-	args := []string{"list", "-e", "-json"}
-	if len(inv.BuildTags) > 0 {
-		args = append(args, "-tags="+strings.Join(inv.BuildTags, ","))
-	}
-	args = append(args, inv.Patterns...)
-	cmd := exec.CommandContext(ctx, "go", args...)
-	cmd.Dir = inv.WorkDir
+	cmd := listFilesCommand(ctx, inv)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	if err := cmd.Run(); err != nil {
@@ -98,6 +92,45 @@ func selectFiles(ctx context.Context, inv Invocation) (sourceSelection, error) {
 		scope.selectPackage(inv, files, pkg)
 	}
 	return files, nil
+}
+
+func listFilesCommand(ctx context.Context, inv Invocation) *exec.Cmd {
+	args := []string{"list", "-e"}
+	filesOnly := canListFilesOnly(ctx, inv.WorkDir)
+	if filesOnly {
+		args = append(args, "-find", "-json=Dir,GoFiles,CgoFiles,TestGoFiles,XTestGoFiles,IgnoredGoFiles,Standard,Module")
+	} else {
+		args = append(args, "-json")
+	}
+	if len(inv.BuildTags) > 0 {
+		args = append(args, "-tags="+strings.Join(inv.BuildTags, ","))
+	}
+	args = append(args, inv.Patterns...)
+	cmd := exec.CommandContext(ctx, "go", args...)
+	cmd.Dir = inv.WorkDir
+	if filesOnly {
+		cmd.Env = append(cmd.Environ(), "GOCACHE=off")
+	}
+	return cmd
+}
+
+func canListFilesOnly(ctx context.Context, workDir string) bool {
+	goflags := os.Getenv("GOFLAGS")
+	if goflags == "" {
+		cmd := exec.CommandContext(ctx, "go", "env", "GOFLAGS")
+		cmd.Dir = workDir
+		out, err := cmd.Output()
+		if err != nil {
+			return false
+		}
+		goflags = string(out)
+	}
+	for _, flag := range []string{"-deps", "-test", "-export", "-compiled", "-json"} {
+		if strings.Contains(goflags, flag) {
+			return false
+		}
+	}
+	return true
 }
 
 func (files sourceSelection) add(dir string, active bool, groups ...[]string) {
